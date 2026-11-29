@@ -12,6 +12,8 @@ import com.allermeal.domain.meal.*;
 import com.allermeal.domain.notification.NotificationReason;
 import com.allermeal.domain.risk.*;
 import com.allermeal.domain.school.SchoolId;
+import com.allermeal.domain.student.StudentAllergenStatus;
+import com.allermeal.domain.student.StudentProfile;
 import com.allermeal.domain.user.UserId;
 import java.time.*;
 import java.util.*;
@@ -27,8 +29,10 @@ final class NotificationMealSummaryServiceTest {
 		Instant.parse("2026-11-13T00:00:00Z"), MealLabelingStatus.LABELED, null, null, List.of(item));
 	private final MealRepository meals = mock(MealRepository.class);
 	private final ChildAllergenRepository childAllergens = mock(ChildAllergenRepository.class);
+	private final StudentProfileRepository studentProfiles = mock(StudentProfileRepository.class);
 	private final AllergenRepository allergens = mock(AllergenRepository.class);
-	private final NotificationMealSummaryService service = new NotificationMealSummaryService(meals, childAllergens, allergens);
+	private final NotificationMealSummaryService service = new NotificationMealSummaryService(meals, childAllergens,
+		studentProfiles, allergens);
 
 	@BeforeEach
 	void prepare() {
@@ -36,6 +40,19 @@ final class NotificationMealSummaryServiceTest {
 		when(meals.findAllergenCodesByMealIds(List.of(meal.id()))).thenReturn(Map.of(item.id(), List.of(2)));
 		when(childAllergens.findAllergenCodes(owner, child)).thenReturn(List.of(2));
 		when(allergens.findAll()).thenReturn(List.of(new Allergen(2, "우유")));
+	}
+
+	@Test
+	void selfSummaryReadsOnlyStudentAllergensAndMatchesHistoricalRisk() {
+		StudentProfile self = new StudentProfile(child.value(), owner, school, StudentAllergenStatus.SET,
+			1, 1, date.atStartOfDay(ZoneOffset.UTC).toInstant(), date.atStartOfDay(ZoneOffset.UTC).toInstant(),
+			date.atStartOfDay(ZoneOffset.UTC).toInstant());
+		when(studentProfiles.findByOwnerId(owner)).thenReturn(Optional.of(self));
+		when(studentProfiles.findAllergenCodes(self)).thenReturn(List.of(2));
+		var original = context();
+		var selfContext = new NotificationMailContextResult(original.target(), school, null, "학생 학교", true);
+		assertEquals(List.of("우유"), service.summarize(selfContext).getFirst().matchedAllergens());
+		verify(childAllergens, never()).findAllergenCodes(owner, child);
 	}
 
 	@Test
@@ -76,9 +93,10 @@ final class NotificationMealSummaryServiceTest {
 	void schedulerAndDeliveryUseTheSameHistoricalRiskFingerprint() {
 		NotificationTargetRepository targets = mock(NotificationTargetRepository.class);
 		when(targets.findDuePreferences(eq(date), any(), any())).thenReturn(List.of(
-			new DueNotificationPreferenceResult(child, owner, school, LocalTime.of(8, 0))));
+			new DueNotificationPreferenceResult(child, owner, school, LocalTime.of(8, 0), false, 0)));
 		when(targets.saveAll(any())).thenReturn(new NotificationTargetSaveResult(1, 0));
-		new NotificationTargetScheduler(targets, childAllergens, meals, Clock.systemUTC()).generate(date, LocalTime.MIN, LocalTime.MAX);
+		new NotificationTargetScheduler(targets, childAllergens, mock(com.allermeal.application.port.out.StudentProfileRepository.class),
+			meals, Clock.systemUTC()).generate(date, LocalTime.MIN, LocalTime.MAX);
 		verify(targets).saveAll(argThat(values -> values.size() == 1
 			&& values.getFirst().riskVersion().equals(context().target().riskVersion())
 			&& values.getFirst().reason() == NotificationTargetReason.RISK_DETECTED));

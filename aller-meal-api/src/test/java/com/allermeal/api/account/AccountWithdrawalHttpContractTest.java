@@ -393,9 +393,14 @@ final class AccountWithdrawalHttpContractTest {
 			AuthenticationFilter authentication = new AuthenticationFilter(accessTokenIssuer, userRepository, refreshService, CLOCK);
 			mvc = MockMvcBuilders.standaloneSetup(new AccountWithdrawalController(withdrawalService), authController, new ProtectedProbe(),
 				new AccountProfileController(new com.allermeal.application.account.AccountProfileService(
-					id -> userRepository.findById(id).map(current -> new com.allermeal.application.port.out.result.AccountProfileDataResult(
-						current.displayName(), current.encryptedEmail().value(), current.status(), current.emailVerificationStatus(),
-						current.sessionVersion(), current.personalDataDeletedAt() != null, current.withdrawalDueAt(), current.role())),
+					new com.allermeal.application.port.out.AccountProfileRepository() {
+						public Optional<com.allermeal.application.port.out.result.AccountProfileDataResult> findForUpdate(UserId id) {
+							return userRepository.findById(id).map(current -> new com.allermeal.application.port.out.result.AccountProfileDataResult(
+								current.displayName(), current.encryptedEmail().value(), current.status(), current.emailVerificationStatus(),
+								current.sessionVersion(), current.personalDataDeletedAt() != null, current.withdrawalDueAt(), current.role()));
+						}
+						public int updateDisplayName(UserId id, String displayName) { throw new UnsupportedOperationException(); }
+					},
 					cipher -> "owner@example.test", CLOCK)))
 				.setControllerAdvice(new ApiExceptionHandler())
 				.addFilters(new TraceIdFilter(), protection, authentication)

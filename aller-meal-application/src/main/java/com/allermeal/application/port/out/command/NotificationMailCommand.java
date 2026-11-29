@@ -15,14 +15,22 @@ public record NotificationMailCommand(
 	String schoolName,
 	LocalDate notificationDate,
 	NotificationReason reason,
-	List<NotificationMealItemCommand> items
+	List<NotificationMealItemCommand> items,
+	boolean selfProfile
 ) {
+	public NotificationMailCommand(NotificationId notificationId, String recipientEmail, ChildProfileId childProfileId,
+		String childName, String schoolName, LocalDate notificationDate, NotificationReason reason,
+		List<NotificationMealItemCommand> items) {
+		this(notificationId, recipientEmail, childProfileId, childName, schoolName, notificationDate, reason, items, false);
+	}
 
 	public NotificationMailCommand {
 		Objects.requireNonNull(notificationId, "알림 ID는 null일 수 없습니다.");
 		recipientEmail = requireText(recipientEmail, "수신자 이메일");
 		Objects.requireNonNull(childProfileId, "자녀 ID는 null일 수 없습니다.");
-		childName = requireText(childName, "자녀 이름");
+		if (selfProfile) {
+			if (childName != null) throw new IllegalArgumentException("학생 본인 알림에는 자녀 이름을 포함할 수 없습니다.");
+		} else childName = requireText(childName, "자녀 이름");
 		schoolName = requireText(schoolName, "학교 이름");
 		Objects.requireNonNull(notificationDate, "알림 날짜는 null일 수 없습니다.");
 		Objects.requireNonNull(reason, "알림 사유는 null일 수 없습니다.");

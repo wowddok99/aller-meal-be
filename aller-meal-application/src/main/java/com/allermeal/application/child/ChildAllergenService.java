@@ -4,6 +4,7 @@ import com.allermeal.application.port.out.AllergenRepository;
 import com.allermeal.application.port.out.ChildAllergenRepository;
 import com.allermeal.application.port.out.ChildProfileRepository;
 import com.allermeal.domain.child.ChildProfileId;
+import com.allermeal.domain.student.StudentAllergenStatus;
 import com.allermeal.domain.user.UserId;
 import java.util.List;
 import java.util.Set;
@@ -30,21 +31,19 @@ public final class ChildAllergenService {
 			throw new ChildProfileNotFoundException();
 		}
 		List<Integer> allergenCodes = normalize(command);
+		StudentAllergenStatus status = allergenCodes.isEmpty() ? StudentAllergenStatus.NONE : StudentAllergenStatus.SET;
+		if (command.status() != null && command.status() != status) {
+			throw new InvalidChildAllergenRequestException();
+		}
 		if (!childAllergenRepository.replaceAll(ownerId, childProfileId, allergenCodes)) {
 			throw new ChildProfileNotFoundException();
 		}
-		return new ChildAllergenResult(childProfileId, allergenCodes);
+		return new ChildAllergenResult(childProfileId, status, allergenCodes);
 	}
 
 	public ChildAllergenResult find(UserId ownerId, ChildProfileId childProfileId) {
-		if (childProfileRepository.findByIdAndOwnerId(childProfileId, ownerId).isEmpty()) {
-			throw new ChildProfileNotFoundException();
-		}
-		List<Integer> allergenCodes = childAllergenRepository.findAllergenCodes(ownerId, childProfileId);
-		if (allergenCodes.isEmpty() && childProfileRepository.findByIdAndOwnerId(childProfileId, ownerId).isEmpty()) {
-			throw new ChildProfileNotFoundException();
-		}
-		return new ChildAllergenResult(childProfileId, allergenCodes);
+		var setup = childAllergenRepository.find(ownerId, childProfileId).orElseThrow(ChildProfileNotFoundException::new);
+		return new ChildAllergenResult(childProfileId, setup.status(), setup.allergenCodes());
 	}
 
 	private List<Integer> normalize(ReplaceChildAllergensCommand command) {

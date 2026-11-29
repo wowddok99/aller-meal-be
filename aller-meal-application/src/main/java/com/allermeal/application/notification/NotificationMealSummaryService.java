@@ -3,6 +3,7 @@ package com.allermeal.application.notification;
 import com.allermeal.application.port.out.AllergenRepository;
 import com.allermeal.application.port.out.ChildAllergenRepository;
 import com.allermeal.application.port.out.MealRepository;
+import com.allermeal.application.port.out.StudentProfileRepository;
 import com.allermeal.application.port.out.command.NotificationMealItemCommand;
 import com.allermeal.application.port.out.result.NotificationMailContextResult;
 import com.allermeal.application.port.out.result.MealQueryResult;
@@ -23,11 +24,14 @@ public final class NotificationMealSummaryService {
 
 	private final MealRepository meals;
 	private final ChildAllergenRepository childAllergens;
+	private final StudentProfileRepository studentProfiles;
 	private final AllergenRepository allergens;
 
-	public NotificationMealSummaryService(MealRepository meals, ChildAllergenRepository childAllergens, AllergenRepository allergens) {
+	public NotificationMealSummaryService(MealRepository meals, ChildAllergenRepository childAllergens,
+		StudentProfileRepository studentProfiles, AllergenRepository allergens) {
 		this.meals = meals;
 		this.childAllergens = childAllergens;
+		this.studentProfiles = studentProfiles;
 		this.allergens = allergens;
 	}
 
@@ -38,7 +42,12 @@ public final class NotificationMealSummaryService {
 			.stream().map(MealQueryResult::meal).filter(Objects::nonNull).sorted(Comparator.comparing(Meal::mealType)).toList();
 		if (currentMeals.size() != target.mealCount() || currentMeals.stream().anyMatch(meal ->
 			!meal.schoolId().equals(context.schoolId()) || !meal.mealDate().equals(target.notificationDate()))) return List.of();
-		var childCodes = childAllergens.findAllergenCodes(target.ownerId(), target.childProfileId());
+		var childCodes = context.selfProfile()
+			? studentProfiles.findByOwnerId(target.ownerId())
+				.filter(profile -> profile.id().equals(target.childProfileId().value())
+					&& profile.schoolId().equals(context.schoolId()))
+				.map(studentProfiles::findAllergenCodes).orElse(List.of())
+			: childAllergens.findAllergenCodes(target.ownerId(), target.childProfileId());
 		Map<MealItemId, List<Integer>> codes = meals.findAllergenCodesByMealIds(currentMeals.stream().map(Meal::id).toList());
 		List<ChildMealRisk> risks = currentMeals.stream().map(meal -> ChildMealRiskCalculator.calculate(
 			target.childProfileId(), childCodes, meal, meal.items().stream().collect(Collectors.toMap(

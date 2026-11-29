@@ -54,7 +54,13 @@ import com.allermeal.application.port.out.PublicMealQueryCache;
 import com.allermeal.application.port.out.RefreshTokenStore;
 import com.allermeal.application.port.out.SchoolCollectionSubscriptionRepository;
 import com.allermeal.application.port.out.SchoolRepository;
+import com.allermeal.application.port.out.StudentProfileRepository;
 import com.allermeal.application.port.out.UserRepository;
+import com.allermeal.application.student.StudentProfileService;
+import com.allermeal.application.student.StudentAllergenService;
+import com.allermeal.application.student.StudentMealQueryService;
+import com.allermeal.application.student.StudentNotificationPreferenceService;
+import com.allermeal.application.student.StudentNotificationHistoryService;
 import com.allermeal.infra.consumer.RabbitMqRetryRouter;
 import com.allermeal.infra.notification.SmtpNotificationMailSender;
 import com.allermeal.infra.outbox.RabbitMqEventPublisher;
@@ -187,6 +193,26 @@ public class AllerMealRuntimeConfiguration {
 	}
 
 	@Bean
+	StudentProfileService studentProfileService(AccountProfileRepository accounts, StudentProfileRepository profiles,
+		SchoolRepository schools, SchoolCollectionSubscriptionRepository subscriptions,
+		NotificationRequestRepository notifications, Clock clock) {
+		return new StudentProfileService(accounts, profiles, schools, subscriptions, notifications, clock);
+	}
+
+	@Bean
+	StudentAllergenService studentAllergenService(StudentProfileService studentProfiles,
+		StudentProfileRepository profiles, AllergenRepository allergens,
+		NotificationRequestRepository notifications, Clock clock) {
+		return new StudentAllergenService(studentProfiles, profiles, allergens, notifications, clock);
+	}
+
+	@Bean
+	StudentMealQueryService studentMealQueryService(StudentProfileService studentProfiles,
+		MealRepository meals, PublicMealQueryService publicMeals, Clock clock) {
+		return new StudentMealQueryService(studentProfiles, meals, publicMeals, clock);
+	}
+
+	@Bean
 	ChildProfileService childProfileService(
 		ChildProfileRepository childProfileRepository,
 		SchoolRepository schoolRepository,
@@ -215,6 +241,21 @@ public class AllerMealRuntimeConfiguration {
 		Clock clock
 	) {
 		return new ChildNotificationPreferenceService(childProfileRepository, notificationPreferenceRepository, clock);
+	}
+
+	@Bean
+	StudentNotificationPreferenceService studentNotificationPreferenceService(
+		StudentProfileService profiles, ChildNotificationPreferenceRepository preferences,
+		NotificationRequestRepository notifications, Clock clock
+	) {
+		return new StudentNotificationPreferenceService(profiles, preferences, notifications, clock);
+	}
+
+	@Bean
+	StudentNotificationHistoryService studentNotificationHistoryService(
+		StudentProfileService profiles, NotificationRequestRepository requests
+	) {
+		return new StudentNotificationHistoryService(profiles, requests);
 	}
 
 	@Bean
@@ -287,13 +328,14 @@ public class AllerMealRuntimeConfiguration {
 		NotificationMailContextRepository mailContexts,
 		MealRepository meals,
 		ChildAllergenRepository childAllergens,
+		StudentProfileRepository studentProfiles,
 		AllergenRepository allergens,
 		Clock clock,
 		@Value("${aller-meal.notification.retry-delay:5m}") Duration retryDelay
 	) {
 		return new NotificationDeliveryService(
 			notificationRequestRepository, userRepository, emailDecryptor, notificationMailSender, clock, retryDelay,
-			mailContexts, new NotificationMealSummaryService(meals, childAllergens, allergens));
+			mailContexts, new NotificationMealSummaryService(meals, childAllergens, studentProfiles, allergens));
 	}
 
 	@Bean

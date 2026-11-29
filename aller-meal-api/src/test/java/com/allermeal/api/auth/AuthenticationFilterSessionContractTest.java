@@ -89,7 +89,10 @@ final class AuthenticationFilterSessionContractTest {
 	void pendingCanReadProfileButOtherNonWithdrawalPathsRemainForbidden() throws Exception {
 		User pending = user.requestWithdrawal(now.minusSeconds(60), now.plusNanos(1));
 		when(users.findById(user.id())).thenReturn(Optional.of(pending));
-		for (String path : new String[] { "/api/v1/account/profile/extra", "/api/v1/children", "/api/v1/account/withdrawal/extra" }) {
+		for (String path : new String[] { "/api/v1/account/profile/extra", "/api/v1/children",
+			"/api/v1/account/withdrawal/extra", "/api/v1/account/student-profile",
+			"/api/v1/account/student-profile/allergens", "/api/v1/account/student-profile/meals/today",
+			"/api/v1/account/student-profile/notification-preference", "/api/v1/account/student-profile/notifications" }) {
 			MockHttpServletRequest request = request(null, null);
 			request.setRequestURI(path);
 			assertRejected(request, 403, "ACCOUNT_WITHDRAWAL_PENDING");
@@ -121,6 +124,10 @@ final class AuthenticationFilterSessionContractTest {
 			when(users.findById(user.id())).thenReturn(Optional.of(rejected));
 			assertRejected(profile, 401, "UNAUTHORIZED");
 		}
+		MockHttpServletRequest studentProfile = request(null, null);
+		studentProfile.setRequestURI("/api/v1/account/student-profile");
+		when(users.findById(user.id())).thenReturn(Optional.of(user.requestWithdrawal(now.minusSeconds(60), now)));
+		assertRejected(studentProfile, 401, "UNAUTHORIZED");
 		User pending = user.requestWithdrawal(now.minusSeconds(60), now.plusSeconds(60));
 		when(users.findById(user.id())).thenReturn(Optional.of(pending));
 		when(issuer.verify("access")).thenReturn(new AccessTokenClaims(user.id(), user.role(), pending.status(),

@@ -27,6 +27,7 @@ import com.allermeal.infra.outbox.JdbcOutboxEventRepository;
 import com.allermeal.infra.raw.MinioRawPayloadStorage;
 import com.allermeal.infra.retention.JdbcOperationLogRetentionRepository;
 import com.allermeal.infra.school.JdbcSchoolRepository;
+import com.allermeal.infra.student.JdbcStudentProfileRepository;
 import java.time.Clock;
 import java.time.Duration;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -57,7 +58,8 @@ import tools.jackson.databind.ObjectMapper;
 	JdbcOutboxEventRepository.class,
 	MinioRawPayloadStorage.class,
 	JdbcOperationLogRetentionRepository.class,
-	JdbcSchoolRepository.class
+	JdbcSchoolRepository.class,
+	JdbcStudentProfileRepository.class
 })
 public class AllerMealBatchApplication {
 

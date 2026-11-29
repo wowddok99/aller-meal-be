@@ -54,6 +54,34 @@ final class SmtpNotificationMailSenderTest {
 	}
 
 	@Test
+	void studentMailUsesOwnAddressSchoolDateReasonsAndStudentDailyLinkWithoutChildWording() throws Exception {
+		String studentLink = "https://parents.example.test/student/meals?mode=daily&date=2026-11-13";
+		Set<String> subjects = new HashSet<>();
+		for (NotificationReason reason : NotificationReason.values()) {
+			var command = new NotificationMailCommand(NOTIFICATION, "student@example.test", CHILD, null,
+				"학생 학교", LocalDate.of(2026, 11, 13), reason, List.of(), true);
+			new SmtpNotificationMailSender(mail, "sender@example.test", "https://parents.example.test")
+				.send(command);
+			mail.sent.saveChanges();
+			assertEquals("student@example.test", mail.sent.getAllRecipients()[0].toString());
+			assertTrue(mail.sent.getSubject().contains("우리 학교 급식"));
+			subjects.add(mail.sent.getSubject());
+			Map<String, String> parts = bodies(mail.sent);
+			for (String body : List.of(parts.get("text/plain"), parts.get("text/html"))) {
+				assertTrue(body.contains("학생 학교"));
+				assertTrue(body.contains("2026-11-13"));
+				assertTrue(body.contains("급식"));
+				assertFalse(body.contains("자녀"));
+				assertFalse(body.contains("/children/"));
+				assertFalse(body.contains(CHILD.value().toString()));
+			}
+			assertTrue(parts.get("text/plain").contains(studentLink));
+			assertTrue(parts.get("text/html").contains(studentLink.replace("&", "&amp;")));
+		}
+		assertEquals(NotificationReason.values().length, subjects.size());
+	}
+
+	@Test
 	void allSixReasonsRemainDistinctWithDetailFreeFallbackAndCarefulUncertaintyWording() throws Exception {
 		Set<String> subjects = new HashSet<>();
 		for (NotificationReason reason : NotificationReason.values()) {

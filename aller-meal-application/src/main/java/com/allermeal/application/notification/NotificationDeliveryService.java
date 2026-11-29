@@ -142,7 +142,8 @@ public class NotificationDeliveryService {
 	private NotificationMailCommand mailCommand(NotificationRequest request, User user, NotificationMailContextResult context) {
 		String recipientEmail = emailDecryptor.decrypt(user.encryptedEmail());
 		return new NotificationMailCommand(request.id(), recipientEmail, request.childProfileId(),
-			context.childName(), context.schoolName(), request.notificationDate(), request.reason(), mealSummaries.summarize(context));
+			context.childName(), context.schoolName(), request.notificationDate(), request.reason(),
+			mealSummaries.summarize(context), context.selfProfile());
 	}
 
 	private NotificationDeliveryResult recordFailure(NotificationRequest request, String code, String message, RuntimeException exception) {

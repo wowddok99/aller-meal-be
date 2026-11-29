@@ -56,6 +56,9 @@ public final class AuthenticationRequestProtectionFilter extends OncePerRequestF
 	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
 		throws ServletException, IOException {
 		String path = UrlPathHelper.defaultInstance.getPathWithinApplication(request);
+		if (path.startsWith("/api/v1/account/") || path.startsWith("/api/v1/children")) {
+			response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+		}
 		if (path.equals("/api/v1/auth/session-status") || path.startsWith("/api/v1/auth/refresh-operations")) {
 			response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
 		}

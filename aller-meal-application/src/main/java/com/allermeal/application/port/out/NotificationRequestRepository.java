@@ -31,8 +31,10 @@ public interface NotificationRequestRepository {
 	NotificationRequest save(NotificationStatus expectedStatus, NotificationRequest request);
 
 	int cancelPendingAndRetryForSuspendedOwner(UserId ownerId, Instant canceledAt);
+	int cancelPendingForStudentProfile(UserId ownerId, ChildProfileId studentProfileId, Instant canceledAt);
 
 	NotificationHistoryResult findHistoryByChild(UserId ownerId, ChildProfileId childProfileId, int page, int pageSize);
+	NotificationHistoryResult findHistoryByStudent(UserId ownerId, ChildProfileId studentProfileId, int page, int pageSize);
 
 	AdminFailedNotificationPageResult findFailed(int page, int pageSize);
 

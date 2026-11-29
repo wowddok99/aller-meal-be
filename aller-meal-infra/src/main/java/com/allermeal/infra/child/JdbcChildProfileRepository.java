@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcChildProfileRepository implements ChildProfileRepository {
@@ -22,25 +23,26 @@ public class JdbcChildProfileRepository implements ChildProfileRepository {
 	}
 
 	@Override
+	@Transactional
 	public ChildProfile save(ChildProfile childProfile) {
 		return childProfile.isNew() ? insert(childProfile) : update(childProfile);
 	}
 
 	@Override
 	public List<ChildProfile> findAllByOwnerId(UserId ownerId) {
-		return jdbcClient.sql(selectSql() + " WHERE user_id = :userId ORDER BY created_at, child_id")
+		return jdbcClient.sql(selectSql() + " WHERE user_id = :userId AND profile_kind = 'CHILD' ORDER BY created_at, child_id")
 			.param("userId", ownerId.value()).query(this::map).list();
 	}
 
 	@Override
 	public Optional<ChildProfile> findByIdAndOwnerId(ChildProfileId childProfileId, UserId ownerId) {
-		return jdbcClient.sql(selectSql() + " WHERE child_id = :childId AND user_id = :userId")
+		return jdbcClient.sql(selectSql() + " WHERE child_id = :childId AND user_id = :userId AND profile_kind = 'CHILD'")
 			.param("childId", childProfileId.value()).param("userId", ownerId.value()).query(this::map).optional();
 	}
 
 	@Override
 	public boolean deleteByIdAndOwnerId(ChildProfileId childProfileId, UserId ownerId) {
-		return jdbcClient.sql("DELETE FROM child_profiles WHERE child_id = :childId AND user_id = :userId")
+		return jdbcClient.sql("DELETE FROM child_profiles WHERE child_id = :childId AND user_id = :userId AND profile_kind = 'CHILD'")
 			.param("childId", childProfileId.value()).param("userId", ownerId.value()).update() == 1;
 	}
 
@@ -56,17 +58,36 @@ public class JdbcChildProfileRepository implements ChildProfileRepository {
 	}
 
 	private ChildProfile update(ChildProfile childProfile) {
-		return jdbcClient.sql("""
+		boolean schoolChanged = jdbcClient.sql("""
+			SELECT school_id <> :schoolId FROM child_profiles
+			WHERE child_id = :childId AND user_id = :userId AND profile_kind = 'CHILD'
+			FOR UPDATE
+			""").param("schoolId", childProfile.schoolId().value())
+			.param("childId", childProfile.id().value()).param("userId", childProfile.ownerId().value())
+			.query(Boolean.class).optional().orElse(false);
+		ChildProfile saved = jdbcClient.sql("""
 			UPDATE child_profiles
 			SET name = :name, grade = :grade, class_number = :classNumber, school_id = :schoolId,
-			    updated_at = :updatedAt, version = version + 1
-			WHERE child_id = :childId AND user_id = :userId AND version = :version
+			    updated_at = :updatedAt, version = version + 1,
+			    context_version = context_version + CASE WHEN school_id <> :schoolId THEN 1 ELSE 0 END
+			WHERE child_id = :childId AND user_id = :userId AND profile_kind = 'CHILD' AND version = :version
 			RETURNING child_id, user_id, name, grade, class_number, school_id, created_at, updated_at, version
 			""").param("childId", childProfile.id().value()).param("userId", childProfile.ownerId().value())
 			.param("name", childProfile.name()).param("grade", childProfile.grade()).param("classNumber", childProfile.classNumber())
 			.param("schoolId", childProfile.schoolId().value()).param("updatedAt", java.sql.Timestamp.from(childProfile.timestamps().updatedAt()))
 			.param("version", childProfile.version()).query(this::map).optional()
 			.orElseThrow(ChildProfileNotFoundException::new);
+		if (schoolChanged) {
+			jdbcClient.sql("""
+				UPDATE notification_requests
+				SET status = 'CANCELED', next_attempt_at = NULL, sent_at = NULL,
+				    failure_code = 'STUDENT_CONTEXT_CHANGED', failure_message = NULL,
+				    updated_at = GREATEST(updated_at, :updatedAt)
+				WHERE child_id = :childId AND user_id = :userId AND status IN ('PENDING', 'RETRY_PENDING')
+				""").param("childId", childProfile.id().value()).param("userId", childProfile.ownerId().value())
+				.param("updatedAt", java.sql.Timestamp.from(childProfile.timestamps().updatedAt())).update();
+		}
+		return saved;
 	}
 
 	private String selectSql() {

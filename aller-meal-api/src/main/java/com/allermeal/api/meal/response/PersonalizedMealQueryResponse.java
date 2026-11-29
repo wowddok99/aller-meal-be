@@ -1,6 +1,8 @@
 package com.allermeal.api.meal.response;
 
 import com.allermeal.application.meal.PersonalizedMealQueryResult;
+import com.allermeal.domain.student.StudentAllergenStatus;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -8,6 +10,8 @@ import java.util.UUID;
 public record PersonalizedMealQueryResponse(
 	UUID childId,
 	UUID schoolId,
+	@Schema(requiredMode = Schema.RequiredMode.REQUIRED) long profileVersion,
+	@Schema(requiredMode = Schema.RequiredMode.REQUIRED) StudentAllergenStatus allergenStatus,
 	LocalDate rangeStart,
 	LocalDate rangeEnd,
 	String collectionStatus,
@@ -20,6 +24,8 @@ public record PersonalizedMealQueryResponse(
 		return new PersonalizedMealQueryResponse(
 			result.childProfileId().value(),
 			result.schoolId().value(),
+			result.profileVersion(),
+			result.allergenStatus(),
 			result.rangeStart(),
 			result.rangeEnd(),
 			result.collectionStatus().name(),

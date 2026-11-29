@@ -59,6 +59,7 @@ public final class AuthenticationFilter extends OncePerRequestFilter {
 			filterChain.doFilter(request, response);
 			return;
 		}
+		response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
 		Optional<String> token = resolveToken(request);
 		if (token.isEmpty()) {
 			writeError(response, request, HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "로그인이 필요합니다.");

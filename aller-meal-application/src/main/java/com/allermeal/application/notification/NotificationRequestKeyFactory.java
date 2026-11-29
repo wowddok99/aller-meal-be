@@ -23,8 +23,8 @@ public final class NotificationRequestKeyFactory {
 	}
 
 	public static String dedupKey(PendingNotificationTargetResult target, NotificationChannel channel) {
-		return sha256Hex("correctionKey=%s\ncontentVersion=%s".formatted(
-			correctionKey(target, channel), contentVersion(target)));
+		return sha256Hex("correctionKey=%s\ncontentVersion=%s\ntarget=%s".formatted(
+			correctionKey(target, channel), contentVersion(target), target.notificationTargetId()));
 	}
 
 	private static String sha256Hex(String value) {

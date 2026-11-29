@@ -89,6 +89,7 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 
 	@BeforeEach
 	void resetOnlyIsolatedFixtures() {
+		jdbc.execute("TRUNCATE admin_notification_reprocess_requests, dead_letter_events, outbox_events");
 		jdbc.execute("TRUNCATE users, schools CASCADE");
 		schoolId = UUID.randomUUID();
 		jdbc.update("""
@@ -151,6 +152,58 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 	}
 
 	@Test
+	void deletesExactDueSelfProfileAndItsNotificationPayloadsWhileKeepingChildMasking() {
+		UUID user = studentFixture(DUE_AT);
+		UUID self = jdbc.queryForObject("SELECT child_id FROM child_profiles WHERE user_id = ? AND profile_kind = 'SELF'", UUID.class, user);
+		assertEquals(2, jdbc.queryForObject("SELECT registered_child_count FROM school_collection_subscriptions WHERE school_id = ?", Integer.class, schoolId));
+
+		assertEquals(1, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
+		assertEquals("DISABLED", jdbc.queryForObject("SELECT status FROM users WHERE user_id = ?", String.class, user));
+		assertNull(jdbc.queryForObject("SELECT usage_type FROM users WHERE user_id = ?", String.class, user));
+		assertEquals(0, countSelfProfile(user));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM child_profile_allergens WHERE child_id = ?", Integer.class, self));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM notification_preferences WHERE child_id = ?", Integer.class, self));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM notification_targets WHERE child_id = ?", Integer.class, self));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM notification_requests WHERE child_id = ?", Integer.class, self));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE payload ->> 'userId' = ?", Integer.class, user.toString()));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM dead_letter_events WHERE payload LIKE ?", Integer.class, "%\"userId\":\"" + user + "\"%"));
+		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM admin_notification_reprocess_requests WHERE actor_user_id = ?", Integer.class, user));
+		assertEquals(1, jdbc.queryForObject("SELECT registered_child_count FROM school_collection_subscriptions WHERE school_id = ?", Integer.class, schoolId));
+		assertEquals("삭제된 자녀", jdbc.queryForObject("SELECT name FROM child_profiles WHERE user_id = ? AND profile_kind = 'CHILD'", String.class, user));
+		assertEquals(0, count("child_profile_allergens", user));
+		assertEquals(0, count("notification_preferences", user));
+		assertEquals(0, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT.plusSeconds(1)));
+	}
+
+	@Test
+	void preservesFutureAndCancelledSelfProfiles() {
+		UUID future = studentFixture(DUE_AT.plusSeconds(1));
+		UUID cancelled = studentFixture(DUE_AT);
+		jdbc.update("""
+			UPDATE users SET status = 'ACTIVE', withdrawal_requested_at = NULL,
+			withdrawal_due_at = NULL, withdrawal_masked_notification_count = NULL WHERE user_id = ?
+			""", cancelled);
+		assertEquals(0, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
+		for (UUID user : List.of(future, cancelled)) {
+			assertEquals(1, countSelfProfile(user));
+			assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE payload ->> 'userId' = ?", Integer.class, user.toString()));
+			assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM dead_letter_events WHERE payload LIKE ?", Integer.class, "%\"userId\":\"" + user + "\"%"));
+		}
+		assertEquals(4, jdbc.queryForObject("SELECT registered_child_count FROM school_collection_subscriptions WHERE school_id = ?", Integer.class, schoolId));
+	}
+
+	@Test
+	void startsSchoolSubscriptionGraceWhenLastSelfProfileExpires() {
+		UUID user = studentFixture(DUE_AT);
+		jdbc.update("DELETE FROM child_profiles WHERE user_id = ? AND profile_kind = 'CHILD'", user);
+		jdbc.update("UPDATE school_collection_subscriptions SET registered_child_count = 1 WHERE school_id = ?", schoolId);
+		assertEquals(1, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
+		var subscription = jdbc.queryForMap("SELECT registered_child_count, grace_ends_at FROM school_collection_subscriptions WHERE school_id = ?", schoolId);
+		assertEquals(0, ((Number) subscription.get("registered_child_count")).intValue());
+		assertEquals(timestamp(DELETED_AT.plus(java.time.Duration.ofDays(30))), subscription.get("grace_ends_at"));
+	}
+
+	@Test
 	void leavesFutureAndCancelledReservationsUnchanged() {
 		UUID future = fixture("WITHDRAWAL_PENDING", DUE_AT.plusSeconds(1));
 		UUID cancelled = fixture("WITHDRAWAL_PENDING", DUE_AT.minusSeconds(1));
@@ -191,6 +244,25 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 		}
 		assertEquals(1, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
 		assertDeleted(user);
+	}
+
+	@Test
+	void rollsBackSelfDeletionAndSubscriptionChangeWhenFinalUserUpdateFails() {
+		UUID user = studentFixture(DUE_AT);
+		jdbc.execute("ALTER TABLE users ADD CONSTRAINT test_reject_disabled CHECK (status <> 'DISABLED')");
+		try {
+			assertThrows(DataIntegrityViolationException.class,
+				() -> repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
+			assertEquals(1, countSelfProfile(user));
+			assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE payload ->> 'userId' = ?", Integer.class, user.toString()));
+			assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM dead_letter_events WHERE payload LIKE ?", Integer.class, "%\"userId\":\"" + user + "\"%"));
+			assertEquals(2, jdbc.queryForObject("SELECT registered_child_count FROM school_collection_subscriptions WHERE school_id = ?", Integer.class, schoolId));
+			assertEquals("WITHDRAWAL_PENDING", jdbc.queryForObject("SELECT status FROM users WHERE user_id = ?", String.class, user));
+	} finally {
+		jdbc.execute("ALTER TABLE users DROP CONSTRAINT test_reject_disabled");
+	}
+		assertEquals(1, repository.deleteExpiredPersonalData(DUE_AT, DELETED_AT));
+		assertEquals(0, countSelfProfile(user));
 	}
 
 	@Test
@@ -383,8 +455,8 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 			""", user, ORIGINAL_EMAIL, hash, status, timestamp(CREATED_AT), timestamp(CREATED_AT),
 			timestamp(CREATED_AT), timestamp(dueAt));
 		jdbc.update("""
-			INSERT INTO child_profiles (child_id, user_id, name, grade, class_number, school_id, created_at, updated_at)
-			VALUES (?, ?, '테스트 자녀', 3, 2, ?, ?, ?)
+			INSERT INTO child_profiles (child_id, user_id, name, grade, class_number, school_id, created_at, updated_at, allergen_status)
+			VALUES (?, ?, '테스트 자녀', 3, 2, ?, ?, ?, 'SET')
 			""", child, user, schoolId, timestamp(CREATED_AT), timestamp(CREATED_AT));
 		jdbc.update("INSERT INTO child_profile_allergens (child_id, allergen_code) VALUES (?, 1)", child);
 		jdbc.update("""
@@ -412,6 +484,72 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 		return user;
 	}
 
+	private UUID studentFixture(Instant dueAt) {
+		UUID user = fixture("WITHDRAWAL_PENDING", dueAt);
+		jdbc.update("UPDATE users SET usage_type = 'STUDENT' WHERE user_id = ?", user);
+		addSelfProfile(user);
+		return user;
+	}
+
+	private void addSelfProfile(UUID user) {
+		UUID self = UUID.randomUUID();
+		UUID target = UUID.randomUUID();
+		UUID notification = UUID.randomUUID();
+		UUID deadLetter = UUID.randomUUID();
+		String key = UUID.randomUUID().toString().replace("-", "").repeat(2);
+		jdbc.update("""
+			INSERT INTO child_profiles (child_id, user_id, school_id, profile_kind, allergen_status,
+			 allergen_updated_at, created_at, updated_at)
+			VALUES (?, ?, ?, 'SELF', 'SET', ?, ?, ?)
+			""", self, user, schoolId, timestamp(CREATED_AT), timestamp(CREATED_AT), timestamp(CREATED_AT));
+		jdbc.update("INSERT INTO child_profile_allergens (child_id, allergen_code) VALUES (?, 1)", self);
+		jdbc.update("""
+			INSERT INTO notification_preferences (child_id, email_enabled, notification_time, timezone, created_at, updated_at)
+			VALUES (?, true, '07:00', 'Asia/Seoul', ?, ?)
+			""", self, timestamp(CREATED_AT), timestamp(CREATED_AT));
+		jdbc.update("""
+			INSERT INTO notification_targets (notification_target_id, child_id, user_id, school_id, notification_date,
+			 notification_time, timezone, reason, meal_count, created_at, updated_at)
+			VALUES (?, ?, ?, ?, '2026-11-08', '07:00', 'Asia/Seoul', 'NO_MEAL', 0, ?, ?)
+			""", target, self, user, schoolId, timestamp(CREATED_AT), timestamp(CREATED_AT));
+		jdbc.update("""
+			INSERT INTO notification_requests (notification_id, notification_target_id, child_id, user_id,
+			 notification_date, channel, reason, dedup_key, correction_key, content_version, is_correction,
+			 status, attempt_count, max_attempts, next_attempt_at, created_at, updated_at)
+			VALUES (?, ?, ?, ?, '2026-11-08', 'EMAIL', 'NO_MEAL', ?, ?, ?, false,
+			 'PENDING', 0, 3, ?, ?, ?)
+			""", notification, target, self, user, key, key, key,
+			timestamp(DUE_AT), timestamp(CREATED_AT), timestamp(CREATED_AT));
+		String payload = "{\"notificationId\":\"" + notification + "\",\"childId\":\"" + self
+			+ "\",\"userId\":\"" + user + "\"}";
+		jdbc.update("""
+			INSERT INTO outbox_events (event_id, event_type, payload, status, occurred_at)
+			VALUES (?, 'NotificationRequested', ?::jsonb, 'PENDING', ?)
+			""", UUID.randomUUID(), payload, timestamp(CREATED_AT));
+		jdbc.update("""
+			INSERT INTO dead_letter_events (dead_letter_event_id, message_id, event_type, payload,
+			 retry_count, status, created_at, updated_at)
+			VALUES (?, ?, 'NotificationRequested', ?, 1, 'PENDING', ?, ?)
+			""", deadLetter, UUID.randomUUID().toString(), payload, timestamp(CREATED_AT), timestamp(CREATED_AT));
+		jdbc.update("""
+			INSERT INTO admin_notification_reprocess_requests
+			 (reprocess_request_id, idempotency_key, actor_user_id, dead_letter_event_id, created_at)
+			VALUES (?, ?, ?, ?, ?)
+			""", UUID.randomUUID(), UUID.randomUUID().toString(), user, deadLetter, timestamp(CREATED_AT));
+		jdbc.update("""
+			INSERT INTO school_collection_subscriptions
+			 (school_id, registered_child_count, grace_ends_at, created_at, updated_at)
+			VALUES (?, 2, NULL, ?, ?)
+			ON CONFLICT (school_id) DO UPDATE
+			SET registered_child_count = school_collection_subscriptions.registered_child_count + 2,
+			 grace_ends_at = NULL, updated_at = EXCLUDED.updated_at
+			""", schoolId, timestamp(CREATED_AT), timestamp(CREATED_AT));
+	}
+
+	private int countSelfProfile(UUID user) {
+		return jdbc.queryForObject("SELECT count(*) FROM child_profiles WHERE user_id = ? AND profile_kind = 'SELF'", Integer.class, user);
+	}
+
 	private void assertDeleted(UUID user) {
 		var account = jdbc.queryForMap("SELECT * FROM users WHERE user_id = ?", user);
 		assertEquals("DISABLED", account.get("status"));
@@ -426,6 +564,7 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 		assertEquals("withdrawn", account.get("password_hash"));
 		var child = jdbc.queryForMap("SELECT * FROM child_profiles WHERE user_id = ?", user);
 		assertEquals("삭제된 자녀", child.get("name"));
+		assertEquals("UNSET", child.get("allergen_status"));
 		assertEquals(1, ((Number) child.get("grade")).intValue());
 		assertEquals(1, ((Number) child.get("class_number")).intValue());
 		assertEquals(timestamp(DELETED_AT), child.get("updated_at"));
@@ -445,6 +584,7 @@ final class JdbcAccountWithdrawalPrivacyRepositoryIntegrationTest {
 		assertEquals("PARENT", jdbc.queryForObject("SELECT usage_type FROM users WHERE user_id = ?", String.class, user));
 		assertEquals(ORIGINAL_EMAIL, jdbc.queryForObject("SELECT encrypted_email FROM users WHERE user_id = ?", String.class, user));
 		assertEquals("테스트 자녀", jdbc.queryForObject("SELECT name FROM child_profiles WHERE user_id = ?", String.class, user));
+		assertEquals("SET", jdbc.queryForObject("SELECT allergen_status FROM child_profiles WHERE user_id = ?", String.class, user));
 		assertEquals(1, count("child_profile_allergens", user));
 		assertEquals(1, count("notification_preferences", user));
 		assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM notification_requests WHERE user_id = ? AND status = 'CANCELED'",

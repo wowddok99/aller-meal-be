@@ -3,6 +3,7 @@ package com.allermeal.application.notification;
 import com.allermeal.application.port.out.ChildAllergenRepository;
 import com.allermeal.application.port.out.MealRepository;
 import com.allermeal.application.port.out.NotificationTargetRepository;
+import com.allermeal.application.port.out.StudentProfileRepository;
 import com.allermeal.application.port.out.command.NotificationTargetCommand;
 import com.allermeal.application.port.out.result.DueNotificationPreferenceResult;
 import com.allermeal.application.port.out.result.MealQueryResult;
@@ -14,6 +15,8 @@ import com.allermeal.domain.meal.MealItemId;
 import com.allermeal.domain.risk.ChildMealRisk;
 import com.allermeal.domain.risk.ChildMealRiskCalculator;
 import com.allermeal.domain.risk.MealRiskLevel;
+import com.allermeal.domain.student.StudentAllergenStatus;
+import com.allermeal.domain.student.StudentProfile;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -25,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 public final class NotificationTargetScheduler {
@@ -33,17 +37,20 @@ public final class NotificationTargetScheduler {
 
 	private final NotificationTargetRepository notificationTargetRepository;
 	private final ChildAllergenRepository childAllergenRepository;
+	private final StudentProfileRepository studentProfileRepository;
 	private final MealRepository mealRepository;
 	private final Clock clock;
 
 	public NotificationTargetScheduler(
 		NotificationTargetRepository notificationTargetRepository,
 		ChildAllergenRepository childAllergenRepository,
+		StudentProfileRepository studentProfileRepository,
 		MealRepository mealRepository,
 		Clock clock
 	) {
 		this.notificationTargetRepository = notificationTargetRepository;
 		this.childAllergenRepository = childAllergenRepository;
+		this.studentProfileRepository = studentProfileRepository;
 		this.mealRepository = mealRepository;
 		this.clock = clock;
 	}
@@ -76,13 +83,22 @@ public final class NotificationTargetScheduler {
 			notificationDate, windowStartInclusive, windowEndInclusive);
 		List<NotificationTargetCommand> targets = duePreferences.stream()
 			.map(preference -> createTarget(preference, notificationDate))
+			.flatMap(Optional::stream)
 			.toList();
 		NotificationTargetSaveResult saveResult = notificationTargetRepository.saveAll(targets);
 		return new ScheduledNotificationTargetGenerationResult(
 			duePreferences.size(), saveResult.createdCount(), saveResult.duplicateCount());
 	}
 
-	private NotificationTargetCommand createTarget(DueNotificationPreferenceResult preference, LocalDate notificationDate) {
+	private Optional<NotificationTargetCommand> createTarget(DueNotificationPreferenceResult preference, LocalDate notificationDate) {
+		StudentProfile student = null;
+		if (preference.selfProfile()) {
+			student = studentProfileRepository.findByOwnerId(preference.ownerId()).orElse(null);
+			if (student == null || !student.id().equals(preference.childProfileId().value())
+				|| !student.schoolId().equals(preference.schoolId())
+				|| student.contextVersion() != preference.contextVersion()
+				|| student.allergenStatus() == StudentAllergenStatus.UNSET) return Optional.empty();
+		}
 		List<MealQueryResult> collectionResults = mealRepository.findCollectedInRange(
 			preference.schoolId(), notificationDate, notificationDate);
 		List<Meal> meals = collectionResults.stream()
@@ -90,8 +106,8 @@ public final class NotificationTargetScheduler {
 			.filter(Objects::nonNull)
 			.sorted(Comparator.comparing(Meal::mealType))
 			.toList();
-		TargetRisk targetRisk = targetRisk(preference, collectionResults, meals);
-		return new NotificationTargetCommand(
+		TargetRisk targetRisk = targetRisk(preference, student, collectionResults, meals);
+		return Optional.of(new NotificationTargetCommand(
 			UUID.randomUUID(),
 			preference.childProfileId(),
 			preference.ownerId(),
@@ -103,11 +119,12 @@ public final class NotificationTargetScheduler {
 			targetRisk.riskLevel(),
 			targetRisk.riskVersion(),
 			meals.size(),
-			clock.instant());
+			clock.instant(), preference.selfProfile(), preference.contextVersion()));
 	}
 
 	private TargetRisk targetRisk(
 		DueNotificationPreferenceResult preference,
+		StudentProfile student,
 		List<MealQueryResult> collectionResults,
 		List<Meal> meals
 	) {
@@ -117,8 +134,9 @@ public final class NotificationTargetScheduler {
 		if (meals.isEmpty()) {
 			return new TargetRisk(NotificationTargetReason.NO_MEAL, null, null);
 		}
-		List<Integer> childAllergens = childAllergenRepository.findAllergenCodes(
-			preference.ownerId(), preference.childProfileId());
+		List<Integer> childAllergens = student == null
+			? childAllergenRepository.findAllergenCodes(preference.ownerId(), preference.childProfileId())
+			: studentProfileRepository.findAllergenCodes(student);
 		Map<MealItemId, List<Integer>> allergenCodes = mealRepository.findAllergenCodesByMealIds(meals.stream()
 			.map(Meal::id)
 			.toList());
