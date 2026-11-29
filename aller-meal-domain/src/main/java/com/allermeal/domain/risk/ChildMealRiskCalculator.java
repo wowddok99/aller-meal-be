@@ -49,6 +49,14 @@ public final class ChildMealRiskCalculator {
 			itemRisks);
 	}
 
+	public static ChildMealRisk unconfigured(ChildProfileId childProfileId, Meal meal) {
+		List<MealItemRisk> itemRisks = meal.items().stream()
+			.map(item -> new MealItemRisk(item.id(), item.labelingStatus(), MealRiskLevel.UNKNOWN, List.of()))
+			.toList();
+		String unknownVersion = sha256Hex("UNSET\n" + riskVersion(childProfileId, Set.of(), meal, itemRisks, Map.of()));
+		return new ChildMealRisk(childProfileId, meal.id(), unknownVersion, MealRiskLevel.UNKNOWN, itemRisks);
+	}
+
 	private static MealItemRisk calculateItemRisk(
 		MealItem item,
 		Set<Integer> childAllergens,

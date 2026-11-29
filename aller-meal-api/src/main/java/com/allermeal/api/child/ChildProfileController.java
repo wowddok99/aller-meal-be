@@ -78,7 +78,7 @@ public final class ChildProfileController {
 		@RequestBody ReplaceChildAllergensRequest request) {
 		if (request == null) throw new InvalidChildProfileRequestException();
 		return ChildAllergenResponse.from(childAllergenService.replace(currentUser(servletRequest).id(), new ChildProfileId(childId),
-			new ReplaceChildAllergensCommand(request.allergenCodes())));
+			new ReplaceChildAllergensCommand(request.allergenCodes(), request.status())));
 	}
 
 	@GetMapping("/{childId}/allergens")

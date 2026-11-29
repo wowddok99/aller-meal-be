@@ -615,7 +615,8 @@ final class LocalDataInitializer implements ApplicationRunner {
 			.orElseThrow();
 		var saved = targetRepository.saveAll(List.of(new NotificationTargetCommand(target.notificationTargetId(),
 			child.id(), child.ownerId(), child.schoolId(), date, preference.notificationTime(), preference.timezone(),
-			NotificationTargetReason.valueOf(target.reason().name()), target.riskLevel(), target.riskVersion(), target.mealCount(), createdAt)));
+			NotificationTargetReason.valueOf(target.reason().name()), target.riskLevel(), target.riskVersion(), target.mealCount(), createdAt,
+			false, 0)));
 		if (saved.createdCount() != 1 || saved.duplicateCount() != 0) {
 			throw new IllegalStateException("로컬 데이터 초기화 알림 대상 충돌.");
 		}

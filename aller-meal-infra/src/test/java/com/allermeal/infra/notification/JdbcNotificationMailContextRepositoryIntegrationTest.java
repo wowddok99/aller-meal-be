@@ -6,6 +6,7 @@ import com.allermeal.application.port.out.result.NotificationMailContextResult;
 import com.allermeal.application.notification.NotificationDeliveryService;
 import com.allermeal.application.notification.NotificationMealSummaryService;
 import com.allermeal.application.notification.NotificationRequestKeyFactory;
+import com.allermeal.application.port.out.command.NotificationMailCommand;
 import com.allermeal.application.port.out.UserRepository;
 import com.allermeal.application.port.out.result.PendingNotificationTargetResult;
 import com.allermeal.domain.child.ChildProfileId;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -83,14 +85,102 @@ final class JdbcNotificationMailContextRepositoryIntegrationTest {
 			VALUES (?, 'TEST', 'TEST', '알림 학교', '주소', '지역', ?, ?)
 			""", school, Timestamp.from(NOW), Timestamp.from(NOW));
 		jdbc.update("""
-			INSERT INTO child_profiles(child_id, user_id, name, grade, class_number, school_id, created_at, updated_at)
-			VALUES (?, ?, '소유 자녀', 1, 1, ?, ?, ?)
+			INSERT INTO child_profiles(child_id, user_id, name, grade, class_number, school_id, allergen_status, created_at, updated_at)
+			VALUES (?, ?, '소유 자녀', 1, 1, ?, 'NONE', ?, ?)
 			""", child, owner, school, Timestamp.from(NOW), Timestamp.from(NOW));
 		jdbc.update("""
 			INSERT INTO notification_targets(notification_target_id, child_id, user_id, school_id, notification_date,
 			 notification_time, timezone, reason, risk_level, risk_version, meal_count, created_at, updated_at)
 			VALUES (?, ?, ?, ?, '2026-11-13', '08:00', 'Asia/Seoul', 'NO_RISK', 'SAFE', ?, 1, ?, ?)
 			""", target, child, owner, school, "a".repeat(64), Timestamp.from(NOW), Timestamp.from(NOW));
+		jdbc.update("""
+			INSERT INTO notification_preferences(child_id, email_enabled, notification_time, timezone, created_at, updated_at)
+			VALUES (?, true, '08:00', 'Asia/Seoul', ?, ?)
+			""", child, Timestamp.from(NOW), Timestamp.from(NOW));
+	}
+
+	@Test
+	void selfContextRequiresStudentVerifiedDecidedAllergensCurrentVersionAndPreferenceOn() {
+		makeSelf();
+		boolean selfContext = transaction.execute(status -> repository.findForDelivery(request(owner, child, target,
+			LocalDate.of(2026, 11, 13))).orElseThrow().selfProfile());
+		assertTrue(selfContext);
+		jdbc.update("UPDATE child_profiles SET allergen_status = 'UNSET' WHERE child_id = ?", child);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
+		jdbc.update("UPDATE child_profiles SET allergen_status = 'NONE', context_version = 1 WHERE child_id = ?", child);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
+		jdbc.update("UPDATE child_profiles SET context_version = 0 WHERE child_id = ?", child);
+		jdbc.update("UPDATE notification_preferences SET email_enabled = false WHERE child_id = ?", child);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
+		jdbc.update("UPDATE notification_preferences SET email_enabled = true WHERE child_id = ?", child);
+		jdbc.update("UPDATE users SET email_verification_status = 'UNVERIFIED' WHERE user_id = ?", owner);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
+		jdbc.update("UPDATE users SET email_verification_status = 'VERIFIED', usage_type = 'PARENT' WHERE user_id = ?", owner);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
+	}
+
+	@Test
+	void selfWorkerSendsToAccountEmailAndOffCancelsBeforeMailSink() {
+		makeSelf();
+		JdbcClient client = JdbcClient.create(dataSource);
+		var requests = new JdbcNotificationRequestRepository(client);
+		var snapshot = transaction.execute(status -> repository.findForDelivery(request(owner, child, target,
+			LocalDate.of(2026, 11, 13))).orElseThrow().target());
+		var first = NotificationRequest.pending(new NotificationId(UUID.randomUUID()), target,
+			new ChildProfileId(child), new UserId(owner), snapshot.notificationDate(), NotificationChannel.EMAIL,
+			snapshot.reason(), NotificationRequestKeyFactory.dedupKey(snapshot, NotificationChannel.EMAIL),
+			NotificationRequestKeyFactory.correctionKey(snapshot, NotificationChannel.EMAIL),
+			NotificationRequestKeyFactory.contentVersion(snapshot), false, null, 3, NOW);
+		transaction.executeWithoutResult(status -> requests.saveCorrectionAware(first));
+		User user = User.create(new UserId(owner), new EncryptedEmail("v1:test:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA=="),
+			new EmailSearchHash("0".repeat(64)), new PasswordHash("hash"), NOW).verifyEmail(NOW);
+		UserRepository users = new UserRepository() {
+			public User save(User next) { throw new UnsupportedOperationException(); }
+			public Optional<User> findById(UserId id) { return id.equals(user.id()) ? Optional.of(user) : Optional.empty(); }
+			public Optional<User> findByEmailSearchHash(EmailSearchHash hash) { return Optional.empty(); }
+			public boolean existsByEmailSearchHash(EmailSearchHash hash) { return false; }
+			public boolean existsByRole(UserRole role) { return false; }
+		};
+		AtomicReference<NotificationMailCommand> sent = new AtomicReference<>();
+		var delivery = new NotificationDeliveryService(requests, users, encrypted -> "student@example.test", sent::set,
+			Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofMinutes(5), repository,
+			new NotificationMealSummaryService(new JdbcMealRepository(client), new JdbcChildAllergenRepository(client),
+				new com.allermeal.infra.student.JdbcStudentProfileRepository(client), new JdbcAllergenRepository(client)));
+		assertEquals(NotificationStatus.SENT, transaction.execute(status -> delivery.deliver(first.id())).status());
+		assertNotNull(sent.get());
+		assertTrue(sent.get().selfProfile());
+		assertNull(sent.get().childName());
+		assertEquals("student@example.test", sent.get().recipientEmail());
+		assertEquals("알림 학교", sent.get().schoolName());
+		assertEquals(NotificationStatus.SENT, requests.findById(first.id()).orElseThrow().status());
+
+		UUID secondTarget = UUID.randomUUID();
+		jdbc.update("""
+			INSERT INTO notification_targets(notification_target_id, child_id, user_id, school_id, notification_date,
+			 notification_time, timezone, reason, risk_level, risk_version, meal_count, created_at, updated_at)
+			VALUES (?, ?, ?, ?, '2026-11-14', '08:00', 'Asia/Seoul', 'NO_RISK', 'SAFE', ?, 1, ?, ?)
+			""", secondTarget, child, owner, school, "a".repeat(64), Timestamp.from(NOW), Timestamp.from(NOW));
+		var secondSnapshot = transaction.execute(status -> repository.findForDelivery(request(owner, child, secondTarget,
+			LocalDate.of(2026, 11, 14))).orElseThrow().target());
+		var second = NotificationRequest.pending(new NotificationId(UUID.randomUUID()), secondTarget,
+			new ChildProfileId(child), new UserId(owner), secondSnapshot.notificationDate(), NotificationChannel.EMAIL,
+			secondSnapshot.reason(), NotificationRequestKeyFactory.dedupKey(secondSnapshot, NotificationChannel.EMAIL),
+			NotificationRequestKeyFactory.correctionKey(secondSnapshot, NotificationChannel.EMAIL),
+			NotificationRequestKeyFactory.contentVersion(secondSnapshot), false, null, 3, NOW);
+		transaction.executeWithoutResult(status -> requests.saveCorrectionAware(second));
+		jdbc.update("UPDATE notification_preferences SET email_enabled = false WHERE child_id = ?", child);
+		sent.set(null);
+		assertEquals(NotificationStatus.CANCELED, transaction.execute(status -> delivery.deliver(second.id())).status());
+		assertNull(sent.get());
+		assertEquals(NotificationStatus.CANCELED, requests.findById(second.id()).orElseThrow().status());
+	}
+
+	private void makeSelf() {
+		jdbc.update("UPDATE users SET usage_type = 'STUDENT' WHERE user_id = ?", owner);
+		jdbc.update("""
+			UPDATE child_profiles SET profile_kind = 'SELF', name = NULL, grade = NULL, class_number = NULL,
+			    allergen_status = 'NONE' WHERE child_id = ?
+			""", child);
 	}
 
 	@Test
@@ -105,6 +195,12 @@ final class JdbcNotificationMailContextRepositoryIntegrationTest {
 		assertMissing(request(owner, UUID.randomUUID(), target, LocalDate.of(2026, 11, 13)));
 		assertMissing(request(owner, child, UUID.randomUUID(), LocalDate.of(2026, 11, 13)));
 		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 14)));
+	}
+
+	@Test
+	void unsetChildDoesNotProduceMailContext() {
+		jdbc.update("UPDATE child_profiles SET allergen_status = 'UNSET' WHERE child_id = ?", child);
+		assertMissing(request(owner, child, target, LocalDate.of(2026, 11, 13)));
 	}
 
 	@Test
@@ -182,7 +278,8 @@ final class JdbcNotificationMailContextRepositoryIntegrationTest {
 		};
 		var delivery = new NotificationDeliveryService(requests, users, encrypted -> "owner@example.test", command -> sent.incrementAndGet(),
 			Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofMinutes(5), repository,
-			new NotificationMealSummaryService(new JdbcMealRepository(client), new JdbcChildAllergenRepository(client), new JdbcAllergenRepository(client)));
+			new NotificationMealSummaryService(new JdbcMealRepository(client), new JdbcChildAllergenRepository(client),
+				new com.allermeal.infra.student.JdbcStudentProfileRepository(client), new JdbcAllergenRepository(client)));
 		// 전용 DB의 cascade DELETE를 request 행 잠금 직전에서만 멈춘다. 실제 삭제 경로는 운영 repository 그대로 실행한다.
 		long gate = 2026111301L;
 		jdbc.execute("CREATE FUNCTION pause_mail_request_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(" + gate + "); RETURN NULL; END $$");

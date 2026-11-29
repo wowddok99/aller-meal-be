@@ -20,6 +20,7 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 public final class SmtpNotificationMailSender implements NotificationMailSender {
 
 	private static final String FOOTER = "※ 알림 설정은 자녀의 알림 설정에서 변경하실 수 있습니다.";
+	private static final String STUDENT_FOOTER = "※ 이메일 알림은 우리 학교 급식의 알림 설정에서 변경하실 수 있습니다.";
 	private final JavaMailSender mailSender;
 	private final String from;
 	private final String frontendOrigin;
@@ -32,15 +33,18 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 
 	@Override
 	public void send(NotificationMailCommand command) {
-		String link = frontendOrigin + "/children/" + command.childProfileId().value()
-			+ "/meals?date=" + command.notificationDate() + "&mode=daily";
+		String link = command.selfProfile()
+			? frontendOrigin + "/student/meals?mode=daily&date=" + command.notificationDate()
+			: frontendOrigin + "/children/" + command.childProfileId().value()
+				+ "/meals?date=" + command.notificationDate() + "&mode=daily";
 		ReasonText reason = reasonText(command.reason());
 		MimeMessage message = mailSender.createMimeMessage();
 		try {
 			MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 			helper.setFrom(from);
 			helper.setTo(command.recipientEmail());
-			helper.setSubject("AllerMeal " + reason.title());
+			helper.setSubject(command.selfProfile() ? "AllerMeal 우리 학교 급식: " + reason.title()
+				: "AllerMeal " + reason.title());
 			helper.setText(plain(command, reason, link), html(command, reason, link));
 			// Spring MimeMessageHelper 계약: 본문 설정 뒤 inline resource를 추가한다.
 			helper.addInline("allermeal-logo", new ClassPathResource("mail/allermeal-logo.png"), "image/png");
@@ -51,6 +55,8 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 	}
 
 	private String plain(NotificationMailCommand command, ReasonText reason, String link) {
+		String profileLine = command.selfProfile() ? "" : "자녀: " + command.childName() + "\n";
+		String footer = command.selfProfile() ? STUDENT_FOOTER : FOOTER;
 		String details = command.items().isEmpty() ? "" : "\n확인된 메뉴 요약\n" + command.items().stream()
 			.map(item -> mealName(item.mealType()) + " · " + item.menuName() + ": " + matchedText(item))
 			.collect(Collectors.joining("\n")) + "\n";
@@ -58,8 +64,7 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 			안녕하세요. AllerMeal입니다.
 
 			%s
-			자녀: %s
-			학교: %s
+			%s학교: %s
 			알림 날짜: %s
 
 			%s
@@ -68,26 +73,28 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 			%s
 
 			%s
-			""".formatted(reason.title(), command.childName(), command.schoolName(), command.notificationDate(),
-			reason.description(), details, link, FOOTER);
+			""".formatted(reason.title(), profileLine, command.schoolName(), command.notificationDate(),
+			reason.description(), details, link, footer);
 	}
 
 	private String html(NotificationMailCommand command, ReasonText reason, String link) {
+		String profileLine = command.selfProfile() ? "" : "자녀: " + escapeHtml(command.childName()) + "<br>";
+		String footer = command.selfProfile() ? STUDENT_FOOTER : FOOTER;
 		return """
 			<!doctype html><html lang="ko"><body style="margin:0;padding:40px 24px;background:#fff;font-family:Arial,sans-serif;color:#27272a;">
 			<table role="presentation" style="max-width:560px;width:100%%;margin:0 auto;border-collapse:collapse;"><tr><td>
 			<table role="presentation" style="border-collapse:collapse;"><tr><td style="vertical-align:middle;padding-right:8px;"><img src="cid:allermeal-logo" alt="" width="32" height="32" style="display:block;border:0;"></td><td style="vertical-align:middle;font-size:23px;font-weight:bold;letter-spacing:-1px;color:#09090b;">AllerMeal</td></tr></table>
 			<h1 style="margin:30px 0 20px;font-size:24px;line-height:1.4;">%s</h1>
-			<p style="font-size:14px;line-height:1.7;">자녀: %s<br>학교: %s<br>알림 날짜: %s</p>
+			<p style="font-size:14px;line-height:1.7;">%s학교: %s<br>알림 날짜: %s</p>
 			<p style="font-size:14px;line-height:1.7;color:#52525b;">%s</p>
 			%s
 			<p style="font-size:13px;line-height:1.7;color:#52525b;">알림 생성 당시 확인 결과입니다. 최신 급식 정보와 자세한 내용은 아래에서 확인해 주세요.</p>
 			<p style="margin:20px 0 32px;"><a href="%s" style="display:inline-block;padding:12px 18px;border-radius:6px;background:#00b86b;color:#fff;text-decoration:none;font-size:14px;font-weight:bold;">급식 상세 확인하기</a></p>
 			<div style="border-top:1px solid #e4e4e7;padding-top:20px;font-size:12px;line-height:1.6;color:#71717a;">%s</div>
 			</td></tr></table></body></html>
-			""".formatted(escapeHtml(reason.title()), escapeHtml(command.childName()), escapeHtml(command.schoolName()),
+			""".formatted(escapeHtml(reason.title()), profileLine, escapeHtml(command.schoolName()),
 			escapeHtml(command.notificationDate().toString()), escapeHtml(reason.description()), detailsHtml(command.items()),
-			escapeHtml(link), FOOTER);
+			escapeHtml(link), footer);
 	}
 
 	private String detailsHtml(List<NotificationMealItemCommand> items) {

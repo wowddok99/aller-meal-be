@@ -86,6 +86,23 @@ final class NotificationDeliveryServiceContractTest {
 	}
 
 	@Test
+	void selfMailUsesAccountRecipientAndRetainsRetryWithoutChildName() {
+		prepare(NotificationReason.RISK_PENDING);
+		context = new NotificationMailContextResult(context.target(), school, null, "학생 학교", true);
+		when(contexts.findForDelivery(any())).thenReturn(Optional.of(context));
+		doThrow(new IllegalStateException("SMTP 일시 실패")).doNothing().when(mail).send(any());
+		assertEquals(NotificationStatus.RETRY_PENDING, service.deliver(request.id()).status());
+		var retry = request.startSending(NOW).markFailed("SMTP_SEND_FAILED", "일시 실패", NOW, Duration.ZERO);
+		when(requests.findById(request.id())).thenReturn(Optional.of(retry));
+		when(requests.startSendingIfOwnerActive(eq(NotificationStatus.RETRY_PENDING), any()))
+			.thenAnswer(invocation -> Optional.of(invocation.getArgument(1)));
+		assertEquals(NotificationStatus.SENT, service.deliver(request.id()).status());
+		verify(mail, times(2)).send(argThat(command -> command.selfProfile()
+			&& command.childName() == null && command.recipientEmail().equals("owner@example.test")
+			&& command.schoolName().equals("학생 학교")));
+	}
+
+	@Test
 	void smtpFailureRetainsRetryAndMaximumAttemptTransitionsAndSentRequestDoesNotResend() {
 		prepare(NotificationReason.RISK_PENDING);
 		doThrow(new IllegalStateException("SMTP 일시 실패")).when(mail).send(any());

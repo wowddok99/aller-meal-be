@@ -6,6 +6,11 @@ public record NotificationMailContextResult(
 	PendingNotificationTargetResult target,
 	SchoolId schoolId,
 	String childName,
-	String schoolName
+	String schoolName,
+	boolean selfProfile
 ) {
+	public NotificationMailContextResult(PendingNotificationTargetResult target, SchoolId schoolId,
+		String childName, String schoolName) {
+		this(target, schoolId, childName, schoolName, false);
+	}
 }

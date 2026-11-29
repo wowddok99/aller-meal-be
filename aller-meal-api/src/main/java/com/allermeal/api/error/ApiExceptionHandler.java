@@ -3,6 +3,7 @@ package com.allermeal.api.error;
 import com.allermeal.api.error.response.ApiError;
 import com.allermeal.api.error.response.ApiErrorResponse;
 import com.allermeal.application.account.AccountWithdrawalConflictException;
+import com.allermeal.application.account.AccountProfileWithdrawalPendingException;
 import com.allermeal.application.admin.AdminAuthorizationException;
 import com.allermeal.application.admin.AdminCollectionJobNotFoundException;
 import com.allermeal.application.admin.AdminCollectionJobStateConflictException;
@@ -31,6 +32,8 @@ import com.allermeal.application.auth.RefreshInProgressException;
 import com.allermeal.application.auth.RefreshOperationExpiredException;
 import com.allermeal.application.auth.UserEmailNotFoundException;
 import com.allermeal.application.child.ChildProfileNotFoundException;
+import com.allermeal.application.child.ChildAllergenSetupRequiredException;
+import com.allermeal.application.student.StudentAllergenSetupRequiredException;
 import com.allermeal.application.child.InvalidChildAllergenRequestException;
 import com.allermeal.application.child.InvalidChildNotificationPreferenceRequestException;
 import com.allermeal.application.child.InvalidChildProfileRequestException;
@@ -39,6 +42,12 @@ import com.allermeal.application.school.InvalidSchoolSearchRequestException;
 import com.allermeal.application.school.NeisApiException;
 import com.allermeal.application.school.NeisInvalidResponseException;
 import com.allermeal.application.school.SchoolNotFoundException;
+import com.allermeal.application.student.InvalidStudentProfileRequestException;
+import com.allermeal.application.student.InvalidStudentAllergenRequestException;
+import com.allermeal.application.student.InvalidStudentNotificationPreferenceRequestException;
+import com.allermeal.application.student.StudentAccessException;
+import com.allermeal.application.student.StudentWithdrawalPendingException;
+import com.allermeal.application.student.StudentSchoolNotSetException;
 import com.allermeal.domain.common.DomainException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
@@ -125,9 +134,52 @@ public final class ApiExceptionHandler {
 		return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "요청 값이 올바르지 않습니다.", request);
 	}
 
+	@ExceptionHandler(InvalidStudentProfileRequestException.class)
+	ResponseEntity<ApiErrorResponse> handleInvalidStudentProfileRequest(HttpServletRequest request) {
+		return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "요청 값이 올바르지 않습니다.", request);
+	}
+
+	@ExceptionHandler(InvalidStudentAllergenRequestException.class)
+	ResponseEntity<ApiErrorResponse> handleInvalidStudentAllergenRequest(HttpServletRequest request) {
+		return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "요청 값이 올바르지 않습니다.", request);
+	}
+
+	@ExceptionHandler(InvalidStudentNotificationPreferenceRequestException.class)
+	ResponseEntity<ApiErrorResponse> handleInvalidStudentNotificationPreferenceRequest(HttpServletRequest request) {
+		return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "요청 값이 올바르지 않습니다.", request);
+	}
+
+	@ExceptionHandler(StudentAccessException.class)
+	ResponseEntity<ApiErrorResponse> handleStudentAccess(HttpServletRequest request) {
+		return response(HttpStatus.FORBIDDEN, "STUDENT_ACCESS_REQUIRED", "학생 계정으로 로그인해 주세요.", request);
+	}
+
+	@ExceptionHandler({StudentWithdrawalPendingException.class, AccountProfileWithdrawalPendingException.class})
+	ResponseEntity<ApiErrorResponse> handleStudentWithdrawalPending(HttpServletRequest request) {
+		return response(HttpStatus.FORBIDDEN, "ACCOUNT_WITHDRAWAL_PENDING",
+			"탈퇴 대기 중에는 탈퇴 조회와 취소만 이용하실 수 있습니다.", request);
+	}
+
+	@ExceptionHandler(StudentSchoolNotSetException.class)
+	ResponseEntity<ApiErrorResponse> handleStudentSchoolNotSet(HttpServletRequest request) {
+		return response(HttpStatus.CONFLICT, "STUDENT_SCHOOL_NOT_SET", "먼저 학교를 선택해 주세요.", request);
+	}
+
 	@ExceptionHandler(InvalidChildAllergenRequestException.class)
 	ResponseEntity<ApiErrorResponse> handleInvalidChildAllergenRequest(HttpServletRequest request) {
 		return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "요청 값이 올바르지 않습니다.", request);
+	}
+
+	@ExceptionHandler(StudentAllergenSetupRequiredException.class)
+	ResponseEntity<ApiErrorResponse> handleStudentAllergenSetupRequired(HttpServletRequest request) {
+		return response(HttpStatus.CONFLICT, "STUDENT_ALLERGEN_SETUP_REQUIRED",
+			"알림을 켜려면 알레르기 기준을 먼저 설정해 주세요.", request);
+	}
+
+	@ExceptionHandler(ChildAllergenSetupRequiredException.class)
+	ResponseEntity<ApiErrorResponse> handleChildAllergenSetupRequired(HttpServletRequest request) {
+		return response(HttpStatus.CONFLICT, "CHILD_ALLERGEN_SETUP_REQUIRED",
+			"알림을 켜려면 자녀의 알레르기 기준을 먼저 설정해 주세요.", request);
 	}
 
 	@ExceptionHandler(InvalidChildNotificationPreferenceRequestException.class)
@@ -351,7 +403,7 @@ public final class ApiExceptionHandler {
 	}
 
 	private ResponseEntity<ApiErrorResponse> response(HttpStatus status, String code, String message, String traceId) {
-		return ResponseEntity.status(status).body(new ApiErrorResponse(
+		return ResponseEntity.status(status).cacheControl(org.springframework.http.CacheControl.noStore()).body(new ApiErrorResponse(
 			new ApiError(code, message, Map.of(), traceId)));
 	}
 

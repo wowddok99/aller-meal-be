@@ -6,4 +6,5 @@ import java.util.Optional;
 
 public interface AccountProfileRepository {
 	Optional<AccountProfileDataResult> findForUpdate(UserId userId);
+	int updateDisplayName(UserId userId, String displayName);
 }

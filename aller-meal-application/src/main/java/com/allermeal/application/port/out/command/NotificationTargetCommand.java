@@ -23,7 +23,9 @@ public record NotificationTargetCommand(
 	MealRiskLevel riskLevel,
 	String riskVersion,
 	int mealCount,
-	Instant createdAt
+	Instant createdAt,
+	boolean selfProfile,
+	long contextVersion
 ) {
 
 	public NotificationTargetCommand {
@@ -50,5 +52,6 @@ public record NotificationTargetCommand(
 			throw new IllegalArgumentException("알림 대상 급식 수는 음수일 수 없습니다.");
 		}
 		Objects.requireNonNull(createdAt, "알림 대상 생성 시각은 null일 수 없습니다.");
+		if (contextVersion < 0) throw new IllegalArgumentException("알림 문맥 version은 0 이상이어야 합니다.");
 	}
 }

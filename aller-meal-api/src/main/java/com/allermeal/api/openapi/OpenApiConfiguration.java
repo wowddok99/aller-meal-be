@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.customizers.OperationCustomizer;
 import org.springdoc.core.models.GroupedOpenApi;
@@ -80,6 +81,17 @@ public class OpenApiConfiguration {
 		Map.entry("PersonalizedMealController#findWeekly", "getPersonalizedWeeklyMeals"),
 		Map.entry("NotificationHistoryController#findByChild", "getChildNotificationHistory"),
 		Map.entry("AccountProfileController#findProfile", "getAccountProfile"),
+		Map.entry("AccountProfileController#updateProfile", "updateAccountProfile"),
+		Map.entry("StudentProfileController#find", "getStudentProfile"),
+		Map.entry("StudentProfileController#saveSchool", "saveStudentSchool"),
+		Map.entry("StudentAllergenController#find", "getStudentAllergens"),
+		Map.entry("StudentAllergenController#replace", "replaceStudentAllergens"),
+		Map.entry("StudentMealController#findToday", "getStudentTodayMeal"),
+		Map.entry("StudentMealController#findDaily", "getStudentDailyMeal"),
+		Map.entry("StudentMealController#findWeekly", "getStudentWeeklyMeals"),
+		Map.entry("StudentNotificationPreferenceController#find", "getStudentNotificationPreference"),
+		Map.entry("StudentNotificationPreferenceController#update", "updateStudentNotificationPreference"),
+		Map.entry("StudentNotificationHistoryController#find", "getStudentNotificationHistory"),
 		Map.entry("AccountWithdrawalController#findWithdrawal", "getAccountWithdrawal"),
 		Map.entry("AccountWithdrawalController#requestWithdrawal", "requestAccountWithdrawal"),
 		Map.entry("AccountWithdrawalController#cancelWithdrawal", "cancelAccountWithdrawal"),
@@ -145,10 +157,38 @@ public class OpenApiConfiguration {
 	}
 
 	@Bean
-	GroupedOpenApi memberApi(OperationCustomizer allerMealOperationCustomizer) {
+	GroupedOpenApi memberApi(OperationCustomizer allerMealOperationCustomizer,
+		OpenApiCustomizer memberNullableCustomizer) {
 		return GroupedOpenApi.builder().group("member")
 			.pathsToMatch("/api/v1/children/**", "/api/v1/account/**")
-			.addOperationCustomizer(allerMealOperationCustomizer).build();
+			.addOperationCustomizer(allerMealOperationCustomizer)
+			.addOpenApiCustomizer(memberNullableCustomizer).build();
+	}
+
+	@Bean
+	@SuppressWarnings("unchecked")
+	OpenApiCustomizer memberNullableCustomizer() {
+		return openApi -> {
+			Schema<?> accountProfile = openApi.getComponents().getSchemas().get("AccountProfileResponse");
+			if (accountProfile != null && accountProfile.getProperties() != null) {
+				Schema<Object> usageType = (Schema<Object>) accountProfile.getProperties().get("usageType");
+				if (usageType != null && usageType.getEnum() != null && !usageType.getEnum().contains(null)) {
+					var values = List.copyOf(usageType.getEnum());
+					usageType.setEnum(null);
+					values.forEach(usageType::addEnumItemObject);
+					usageType.addEnumItemObject(null);
+				}
+			}
+			Schema<?> profile = openApi.getComponents().getSchemas().get("StudentProfileResponse");
+			if (profile == null || profile.getProperties() == null) return;
+			Schema<?> school = profile.getProperties().get("school");
+			if (school == null) return;
+			school.setType(null);
+			school.setTypes(null);
+			school.set$ref(null);
+			school.setOneOf(List.of(new Schema<>().$ref("#/components/schemas/StudentSchoolResponse"),
+				new Schema<>().types(Set.of("null"))));
+		};
 	}
 
 	@Bean
@@ -238,7 +278,8 @@ public class OpenApiConfiguration {
 	}
 
 	private boolean isMealQuery(String contractKey) {
-		return contractKey.startsWith("PublicMealController#") || contractKey.startsWith("PersonalizedMealController#");
+		return contractKey.startsWith("PublicMealController#") || contractKey.startsWith("PersonalizedMealController#")
+			|| contractKey.startsWith("StudentMealController#");
 	}
 
 	private boolean writesAuthenticationCookies(String contractKey) {
@@ -295,11 +336,24 @@ public class OpenApiConfiguration {
 			case "SchoolController#findById", "PublicMealController#findDaily", "PublicMealController#findWeekly",
 				"ChildProfileController#create", "ChildProfileController#find", "ChildProfileController#update",
 				"ChildProfileController#replaceAllergens", "ChildProfileController#findAllergens",
-				"ChildProfileController#findNotificationPreference", "ChildProfileController#updateNotificationPreference",
+				"ChildProfileController#findNotificationPreference",
 				"ChildProfileController#delete", "PersonalizedMealController#findToday",
 				"PersonalizedMealController#findDaily", "PersonalizedMealController#findWeekly",
 				"NotificationHistoryController#findByChild" ->
 				addErrorResponse(operation, "404", "요청한 리소스를 찾을 수 없습니다.");
+			case "ChildProfileController#updateNotificationPreference" ->
+				addNotFoundAndConflict(operation, "알림을 켜려면 자녀의 알레르기 기준을 먼저 설정해 주세요.");
+			case "StudentProfileController#saveSchool" -> addErrorResponse(operation, "404", "요청한 학교를 찾을 수 없습니다.");
+			case "StudentAllergenController#find", "StudentAllergenController#replace" ->
+				addErrorResponse(operation, "409", "먼저 학교를 선택해 주세요.");
+			case "StudentMealController#findToday", "StudentMealController#findDaily", "StudentMealController#findWeekly" ->
+				addErrorResponse(operation, "409", "먼저 학교를 선택해 주세요.");
+			case "StudentNotificationPreferenceController#find" ->
+				addErrorResponse(operation, "409", "먼저 학교를 선택해 주세요.");
+			case "StudentNotificationPreferenceController#update" ->
+				addErrorResponse(operation, "409", "학교 또는 알레르기 기준을 먼저 설정해 주세요.");
+			case "StudentNotificationHistoryController#find" ->
+				addErrorResponse(operation, "409", "먼저 학교를 선택해 주세요.");
 			case "AccountWithdrawalController#requestWithdrawal" -> addErrorResponse(operation, "409", "탈퇴 상태를 변경할 수 없습니다.");
 			case "AdminCollectionFailureController#requestRecollection", "AdminCollectionFailureController#requestExecution" ->
 				addNotFoundAndConflict(operation, "COLLECTION_JOB_STATE_CONFLICT: 현재 상태에서는 요청할 수 없습니다. IDEMPOTENCY_KEY_CONFLICT: 키가 다른 actor/action/source 요청에 사용되었습니다.");

@@ -10,6 +10,7 @@ import com.allermeal.domain.meal.Meal;
 import com.allermeal.domain.meal.MealId;
 import com.allermeal.domain.meal.MealItemId;
 import com.allermeal.domain.risk.ChildMealRiskCalculator;
+import com.allermeal.domain.student.StudentAllergenStatus;
 import com.allermeal.domain.user.UserId;
 import java.time.Clock;
 import java.time.DayOfWeek;
@@ -71,24 +72,37 @@ public final class PersonalizedMealQueryService {
 		PublicMealQueryResult publicResult = startDate.equals(endDate)
 			? publicMealQueryService.findDaily(childProfile.schoolId(), startDate)
 			: publicMealQueryService.findWeekly(childProfile.schoolId(), startDate);
-		List<Integer> childAllergens = childAllergenRepository.findAllergenCodes(ownerId, childProfileId);
-		Map<MealItemId, List<Integer>> allergenCodes = mealRepository.findAllergenCodesByMealIds(publicResult.meals().stream()
-			.map(Meal::id)
-			.toList());
-		List<PersonalizedMealRiskResult> meals = publicResult.meals().stream()
-			.map(meal -> new PersonalizedMealRiskResult(
-				meal,
-				ChildMealRiskCalculator.calculate(childProfileId, childAllergens, meal, allergenCodesForMeal(meal, allergenCodes))))
-			.collect(Collectors.toList());
+		var setup = childAllergenRepository.find(ownerId, childProfileId).orElseThrow(ChildProfileNotFoundException::new);
+		List<PersonalizedMealRiskResult> meals = setup.status() == StudentAllergenStatus.UNSET
+			? publicResult.meals().stream()
+				.map(meal -> new PersonalizedMealRiskResult(meal, ChildMealRiskCalculator.unconfigured(childProfileId, meal)))
+				.toList()
+			: evaluateMeals(childProfileId, publicResult.meals(), setup.allergenCodes());
 		return new PersonalizedMealQueryResult(
 			childProfileId,
 			childProfile.schoolId(),
+			setup.profileVersion(),
+			setup.status(),
 			publicResult.rangeStart(),
 			publicResult.rangeEnd(),
 			publicResult.collectionStatus(),
 			publicResult.retryAfterSeconds(),
 			meals,
 			publicResult.pendingTargets());
+	}
+
+	private List<PersonalizedMealRiskResult> evaluateMeals(
+		ChildProfileId childProfileId,
+		List<Meal> meals,
+		List<Integer> childAllergens
+	) {
+		Map<MealItemId, List<Integer>> allergenCodes = mealRepository.findAllergenCodesByMealIds(meals.stream()
+			.map(Meal::id)
+			.toList());
+		return meals.stream()
+			.map(meal -> new PersonalizedMealRiskResult(meal,
+				ChildMealRiskCalculator.calculate(childProfileId, childAllergens, meal, allergenCodesForMeal(meal, allergenCodes))))
+			.toList();
 	}
 
 	private Map<MealItemId, List<Integer>> allergenCodesForMeal(Meal meal, Map<MealItemId, List<Integer>> allergenCodes) {

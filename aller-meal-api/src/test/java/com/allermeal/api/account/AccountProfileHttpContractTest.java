@@ -3,22 +3,31 @@ package com.allermeal.api.account;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.allermeal.api.auth.AuthenticationFilter;
+import com.allermeal.api.auth.AuthenticationRequestProtectionFilter;
+import com.allermeal.api.auth.AuthCookieWriter;
 import com.allermeal.api.error.ApiExceptionHandler;
 import com.allermeal.application.account.AccountProfileService;
 import com.allermeal.application.auth.AccessTokenClaims;
 import com.allermeal.application.auth.RefreshService;
+import com.allermeal.application.auth.RefreshSessionStatusResult;
 import com.allermeal.application.port.out.*;
 import com.allermeal.application.port.out.result.AccountProfileDataResult;
 import com.allermeal.domain.user.*;
 import java.time.Instant;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import jakarta.servlet.http.Cookie;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -46,7 +55,7 @@ class AccountProfileHttpContractTest {
 		when(users.findById(user.id())).thenReturn(Optional.of(user));
 	}
 	private AccountProfileDataResult data(User user, String name) {
-		return new AccountProfileDataResult(name, CIPHER, user.status(), user.emailVerificationStatus(), user.sessionVersion(), false, user.withdrawalDueAt(), user.role());
+		return new AccountProfileDataResult(name, CIPHER, user.status(), user.emailVerificationStatus(), user.sessionVersion(), false, user.withdrawalDueAt(), user.role(), user.usageType());
 	}
 	@Test void returnsOnlyOwnerAndNeverAcceptsAnotherUserIdentifier() throws Exception {
 		authenticate(owner);
@@ -54,16 +63,154 @@ class AccountProfileHttpContractTest {
 		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
 		mvc.perform(get("/api/v1/account/profile").header("Authorization", "Bearer token").param("userId", other.id().value().toString()))
 			.andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-			.andExpect(content().json("{\"displayName\":\"이름\",\"email\":\"owner@example.test\",\"userStatus\":\"ACTIVE\",\"role\":\"MEMBER\"}", true));
+			.andExpect(content().json("{\"displayName\":\"이름\",\"email\":\"owner@example.test\",\"userStatus\":\"ACTIVE\",\"role\":\"MEMBER\",\"usageType\":\"STUDENT\"}", true));
 		verify(profiles).findForUpdate(owner.id());
 		verify(profiles, never()).findForUpdate(other.id());
+	}
+	@Test void patchUpdatesOnlyOwnerNameAndReturnsCurrentProfileWithoutCaching() throws Exception {
+		authenticate(owner);
+		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(data(owner, "이름")));
+		when(profiles.updateDisplayName(owner.id(), "😀한글")).thenReturn(1);
+		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
+		mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.param("userId", other.id().value().toString()).contentType(MediaType.APPLICATION_JSON)
+			.content("{\"displayName\":\" \uFEFF😀한글 \"}"))
+			.andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+			.andExpect(content().json("{\"displayName\":\"😀한글\",\"email\":\"owner@example.test\",\"userStatus\":\"ACTIVE\",\"role\":\"MEMBER\",\"usageType\":\"STUDENT\"}", true));
+		verify(profiles).findForUpdate(owner.id());
+		verify(profiles).updateDisplayName(owner.id(), "😀한글");
+		verify(profiles, never()).updateDisplayName(eq(other.id()), any());
+	}
+	@Test void patchUpdatesParentLegacyAndAdminAccountsWithoutChangingTheirProfileContract() throws Exception {
+		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
+		for (User account : new User[] {
+			owner.withProfile("기존 이름", "PARENT"),
+			owner.withProfile("기존 이름", null),
+			owner.promoteToAdmin(NOW.plusSeconds(1)).withProfile("기존 이름", "STUDENT") }) {
+			authenticate(account);
+			when(profiles.findForUpdate(account.id())).thenReturn(Optional.of(data(account, "기존 이름")));
+			when(profiles.updateDisplayName(account.id(), "새 이름")).thenReturn(1);
+			mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+				.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.displayName").value("새 이름"))
+				.andExpect(jsonPath("$.email").value("owner@example.test"))
+				.andExpect(jsonPath("$.userStatus").value("ACTIVE"))
+				.andExpect(jsonPath("$.role").value(account.role().name()))
+				.andExpect(jsonPath("$.usageType").value(account.usageType() == null
+					? org.hamcrest.Matchers.nullValue() : org.hamcrest.Matchers.is(account.usageType())));
+		}
+		verify(profiles, times(3)).updateDisplayName(owner.id(), "새 이름");
+	}
+	@Test void patchAllowsExplicitNullButRejectsMissingWrongTypeAndOtherFields() throws Exception {
+		authenticate(owner);
+		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(data(owner, "이름")));
+		when(profiles.updateDisplayName(owner.id(), null)).thenReturn(1);
+		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
+		mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":null}"))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.displayName").value(org.hamcrest.Matchers.nullValue()));
+		for (String body : new String[] {"{}", "{\"displayName\":42}", "{\"displayName\":\"x\",\"role\":\"ADMIN\"}",
+			"{\"displayName\":\" \u00a0\"}", "{\"displayName\":\"" + "😀".repeat(51) + "\"}"}) {
+			mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+				.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+		}
+		verify(profiles, times(1)).updateDisplayName(owner.id(), null);
+	}
+	@Test void patchRejectsPendingAtFilterAndLockedRowRace() throws Exception {
+		User pending = owner.requestWithdrawal(NOW.plusSeconds(1), NOW.plusSeconds(600));
+		authenticate(pending);
+		mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ACCOUNT_WITHDRAWAL_PENDING"));
+		verifyNoInteractions(profiles);
+		authenticate(owner);
+		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(data(pending, "이름")));
+		mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ACCOUNT_WITHDRAWAL_PENDING"));
+		verify(profiles, never()).updateDisplayName(any(), any());
+	}
+	@Test void patchRechecksLockedAccountStatusVerificationAndSessionBeforeWriting() throws Exception {
+		authenticate(owner);
+		for (AccountProfileDataResult locked : new AccountProfileDataResult[] {
+			new AccountProfileDataResult("이름", CIPHER, UserStatus.WITHDRAWAL_PENDING, EmailVerificationStatus.VERIFIED,
+				owner.sessionVersion(), false, null, UserRole.MEMBER, "STUDENT"),
+			new AccountProfileDataResult("이름", CIPHER, UserStatus.SUSPENDED, EmailVerificationStatus.VERIFIED,
+				owner.sessionVersion(), false, null, UserRole.MEMBER, "STUDENT"),
+			new AccountProfileDataResult("이름", CIPHER, UserStatus.ACTIVE, EmailVerificationStatus.UNVERIFIED,
+				owner.sessionVersion(), false, null, UserRole.MEMBER, "STUDENT"),
+			new AccountProfileDataResult("이름", CIPHER, UserStatus.ACTIVE, EmailVerificationStatus.VERIFIED,
+				owner.sessionVersion() + 1, false, null, UserRole.MEMBER, "STUDENT"),
+			new AccountProfileDataResult("이름", CIPHER, UserStatus.ACTIVE, EmailVerificationStatus.VERIFIED,
+				owner.sessionVersion(), true, null, UserRole.MEMBER, "STUDENT") }) {
+			when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(locked));
+			int expected = locked.status() == UserStatus.SUSPENDED || locked.emailVerificationStatus() == EmailVerificationStatus.UNVERIFIED ? 403 : 401;
+			mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+				.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+				.andExpect(status().is(expected));
+		}
+		verify(profiles, never()).updateDisplayName(any(), any());
+		verifyNoInteractions(decryptor);
+	}
+	@Test void patchRejectsMissingAuthenticationAndUnexpectedSessionBeforeReadingProfile() throws Exception {
+		authenticate(owner);
+		mvc.perform(patch("/api/v1/account/profile").contentType(MediaType.APPLICATION_JSON)
+			.content("{\"displayName\":\"새 이름\"}")).andExpect(status().isUnauthorized());
+		mvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.header("X-Expected-Session-Id", "other-session").contentType(MediaType.APPLICATION_JSON)
+			.content("{\"displayName\":\"새 이름\"}")).andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("SESSION_INACTIVE"));
+		verifyNoInteractions(profiles, decryptor);
+	}
+	@Test void patchCookieRequiresCsrfOriginAndCanBindExpectedSession() throws Exception {
+		authenticate(owner);
+		when(refresh.sessionStatus("refresh")).thenReturn(new RefreshSessionStatusResult("session", owner.id().value()));
+		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(data(owner, "이름")));
+		when(profiles.updateDisplayName(owner.id(), "새 이름")).thenReturn(1);
+		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
+		MockMvc protectedMvc = MockMvcBuilders.standaloneSetup(new AccountProfileController(new AccountProfileService(profiles, decryptor, clock)))
+			.setControllerAdvice(new ApiExceptionHandler())
+			.addFilters(new AuthenticationRequestProtectionFilter(mock(StringRedisTemplate.class), 20, Duration.ofMinutes(1), "http://localhost:3000"),
+				new AuthenticationFilter(tokens, users, refresh, clock)).build();
+		Cookie access = new Cookie(AuthCookieWriter.ACCESS_TOKEN_COOKIE, "token");
+		Cookie csrf = new Cookie(AuthCookieWriter.CSRF_TOKEN_COOKIE, "csrf-value");
+		Cookie refreshCookie = new Cookie(AuthCookieWriter.REFRESH_TOKEN_COOKIE, "refresh");
+		protectedMvc.perform(patch("/api/v1/account/profile").cookie(access, csrf)
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("CSRF_VALIDATION_FAILED"));
+		protectedMvc.perform(patch("/api/v1/account/profile").cookie(access, csrf)
+			.header(HttpHeaders.ORIGIN, "http://untrusted.example").header("X-CSRF-Token", "csrf-value")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("CSRF_VALIDATION_FAILED"));
+		verifyNoInteractions(profiles);
+		protectedMvc.perform(patch("/api/v1/account/profile").cookie(access, csrf, refreshCookie)
+			.header(HttpHeaders.ORIGIN, "http://localhost:3000").header("X-CSRF-Token", "csrf-value")
+			.header("X-Expected-Session-Id", "session")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+		protectedMvc.perform(patch("/api/v1/account/profile").header("Authorization", "Bearer token")
+			.contentType(MediaType.APPLICATION_JSON).content("{\"displayName\":\"새 이름\"}"))
+			.andExpect(status().isOk());
+		verify(profiles, times(2)).updateDisplayName(owner.id(), "새 이름");
 	}
 	@Test void legacyNameCanBeNull() throws Exception {
 		authenticate(owner);
 		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(data(owner, null)));
 		when(decryptor.decrypt(any())).thenReturn("owner@example.test");
 		mvc.perform(get("/api/v1/account/profile").header("Authorization", "Bearer token"))
-			.andExpect(status().isOk()).andExpect(content().json("{\"displayName\":null,\"email\":\"owner@example.test\",\"userStatus\":\"ACTIVE\",\"role\":\"MEMBER\"}", true));
+			.andExpect(status().isOk()).andExpect(content().json("{\"displayName\":null,\"email\":\"owner@example.test\",\"userStatus\":\"ACTIVE\",\"role\":\"MEMBER\",\"usageType\":\"STUDENT\"}", true));
+	}
+	@Test void legacyMemberKeepsNullableUsageType() throws Exception {
+		authenticate(owner);
+		when(profiles.findForUpdate(owner.id())).thenReturn(Optional.of(new AccountProfileDataResult(
+			"기존 회원", CIPHER, UserStatus.ACTIVE, EmailVerificationStatus.VERIFIED,
+			owner.sessionVersion(), false, null, UserRole.MEMBER, null)));
+		when(decryptor.decrypt(any())).thenReturn("legacy@example.test");
+		mvc.perform(get("/api/v1/account/profile").header("Authorization", "Bearer token"))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.usageType").value(org.hamcrest.Matchers.nullValue()))
+			.andExpect(jsonPath("$.role").value("MEMBER"));
 	}
 	@Test void missingAuthenticationAndOtherSessionAreRejected() throws Exception {
 		authenticate(owner);

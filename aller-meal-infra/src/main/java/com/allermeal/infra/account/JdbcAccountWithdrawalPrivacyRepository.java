@@ -78,6 +78,19 @@ public class JdbcAccountWithdrawalPrivacyRepository implements AccountWithdrawal
 			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
 			.param("deletedAt", Timestamp.from(deletedAt))
 			.update();
+		deleteSelfNotificationPayloads(dueBeforeInclusive);
+		decrementSelfSchoolSubscriptions(dueBeforeInclusive, deletedAt);
+		jdbcClient.sql("""
+			DELETE FROM child_profiles self
+			USING users account
+			WHERE account.user_id = self.user_id
+			  AND self.profile_kind = 'SELF'
+			  AND account.status = 'WITHDRAWAL_PENDING'
+			  AND account.withdrawal_due_at <= :dueBeforeInclusive
+			  AND account.personal_data_deleted_at IS NULL
+			""")
+			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.update();
 		jdbcClient.sql("""
 				DELETE FROM child_profile_allergens
 				WHERE child_id IN (
@@ -109,12 +122,14 @@ public class JdbcAccountWithdrawalPrivacyRepository implements AccountWithdrawal
 				SET name = '삭제된 자녀',
 				    grade = 1,
 				    class_number = 1,
+				    allergen_status = 'UNSET',
 				    updated_at = :deletedAt
 				FROM users account
 				WHERE account.user_id = child.user_id
 				  AND account.status = 'WITHDRAWAL_PENDING'
 				  AND account.withdrawal_due_at <= :dueBeforeInclusive
 				  AND account.personal_data_deleted_at IS NULL
+				  AND child.profile_kind = 'CHILD'
 				""")
 			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
 			.param("deletedAt", Timestamp.from(deletedAt))
@@ -138,6 +153,75 @@ public class JdbcAccountWithdrawalPrivacyRepository implements AccountWithdrawal
 			.param("maskedEmail", MASKED_EMAIL)
 			.param("maskedPasswordHash", MASKED_PASSWORD_HASH)
 			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.param("deletedAt", Timestamp.from(deletedAt))
+			.update();
+	}
+
+	private void deleteSelfNotificationPayloads(Instant dueBeforeInclusive) {
+		jdbcClient.sql("""
+			DELETE FROM outbox_events event
+			USING users account
+			WHERE event.event_type = 'NotificationRequested'
+			  AND event.payload ->> 'userId' = account.user_id::text
+			  AND account.status = 'WITHDRAWAL_PENDING'
+			  AND account.withdrawal_due_at <= :dueBeforeInclusive
+			  AND account.personal_data_deleted_at IS NULL
+			  AND EXISTS (SELECT 1 FROM child_profiles self
+			              WHERE self.user_id = account.user_id AND self.profile_kind = 'SELF')
+			""")
+			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.update();
+		jdbcClient.sql("""
+			DELETE FROM admin_notification_reprocess_requests reprocess
+			USING dead_letter_events letter, users account
+			WHERE reprocess.dead_letter_event_id = letter.dead_letter_event_id
+			  AND letter.event_type = 'NotificationRequested'
+			  AND position(account.user_id::text IN letter.payload) > 0
+			  AND account.status = 'WITHDRAWAL_PENDING'
+			  AND account.withdrawal_due_at <= :dueBeforeInclusive
+			  AND account.personal_data_deleted_at IS NULL
+			  AND EXISTS (SELECT 1 FROM child_profiles self
+			              WHERE self.user_id = account.user_id AND self.profile_kind = 'SELF')
+			""")
+			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.update();
+		jdbcClient.sql("""
+			DELETE FROM dead_letter_events letter
+			USING users account
+			WHERE letter.event_type = 'NotificationRequested'
+			  AND position(account.user_id::text IN letter.payload) > 0
+			  AND account.status = 'WITHDRAWAL_PENDING'
+			  AND account.withdrawal_due_at <= :dueBeforeInclusive
+			  AND account.personal_data_deleted_at IS NULL
+			  AND EXISTS (SELECT 1 FROM child_profiles self
+			              WHERE self.user_id = account.user_id AND self.profile_kind = 'SELF')
+			""")
+			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.update();
+	}
+
+	private void decrementSelfSchoolSubscriptions(Instant dueBeforeInclusive, Instant deletedAt) {
+		jdbcClient.sql("""
+			WITH expiring_self AS (
+			    SELECT self.school_id, count(*) AS profile_count
+			    FROM child_profiles self
+			    JOIN users account ON account.user_id = self.user_id
+			    WHERE self.profile_kind = 'SELF'
+			      AND account.status = 'WITHDRAWAL_PENDING'
+			      AND account.withdrawal_due_at <= :dueBeforeInclusive
+			      AND account.personal_data_deleted_at IS NULL
+			    GROUP BY self.school_id
+			)
+			UPDATE school_collection_subscriptions subscription
+			SET registered_child_count = subscription.registered_child_count - expiring_self.profile_count,
+			    grace_ends_at = CASE WHEN subscription.registered_child_count = expiring_self.profile_count
+			                         THEN CAST(:graceEndsAt AS TIMESTAMPTZ) ELSE NULL END,
+			    updated_at = :deletedAt
+			FROM expiring_self
+			WHERE subscription.school_id = expiring_self.school_id
+			""")
+			.param("dueBeforeInclusive", Timestamp.from(dueBeforeInclusive))
+			.param("graceEndsAt", Timestamp.from(deletedAt.plus(java.time.Duration.ofDays(30))))
 			.param("deletedAt", Timestamp.from(deletedAt))
 			.update();
 	}

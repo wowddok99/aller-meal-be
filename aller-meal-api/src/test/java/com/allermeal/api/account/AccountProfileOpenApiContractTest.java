@@ -48,6 +48,37 @@ final class AccountProfileOpenApiContractTest {
 			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.properties.displayName.type[1]").value("null"))
 			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.properties.userStatus.enum", org.hamcrest.Matchers.containsInAnyOrder("ACTIVE", "WITHDRAWAL_PENDING")))
 			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.properties.role.enum", org.hamcrest.Matchers.containsInAnyOrder("MEMBER", "ADMIN")))
-			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.required", org.hamcrest.Matchers.containsInAnyOrder("displayName", "email", "userStatus", "role")));
+			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.properties.usageType.type", org.hamcrest.Matchers.containsInAnyOrder("string", "null")))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.properties.usageType.enum", org.hamcrest.Matchers.containsInAnyOrder("STUDENT", "PARENT", null)))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileResponse.required", org.hamcrest.Matchers.containsInAnyOrder("displayName", "email", "userStatus", "role", "usageType")));
+	}
+
+	@Test void memberDocumentDescribesPatchNameOnlyRequestAndAuthentication() throws Exception {
+		mvc.perform(get("/v3/api-docs/member"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.operationId").value("updateAccountProfile"))
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.security[0].bearerAuth").isArray())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.security[1].accessCookieAuth").isArray())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.security[1].csrfHeader").isArray())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.parameters[?(@.name == 'Origin')]").exists())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.parameters[?(@.name == 'X-CSRF-Token')]").exists())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.parameters[?(@.name == 'X-Expected-Session-Id')]").exists())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.requestBody.content['application/json'].schema.$ref")
+				.value("#/components/schemas/AccountProfileUpdateRequest"))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.required", org.hamcrest.Matchers.contains("displayName")))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.additionalProperties").value(false))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.properties.displayName.type", org.hamcrest.Matchers.containsInAnyOrder("string", "null")))
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.properties.email").doesNotExist())
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.properties.role").doesNotExist())
+			.andExpect(jsonPath("$.components.schemas.AccountProfileUpdateRequest.properties.usageType").doesNotExist())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.responses['200'].content['application/json'].schema.$ref")
+				.value("#/components/schemas/AccountProfileResponse"))
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.responses['400']").exists())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.responses['401']").exists())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile'].patch.responses['403']").exists());
+		mvc.perform(get("/v3/api-docs/public")).andExpect(status().isOk())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile']").doesNotExist());
+		mvc.perform(get("/v3/api-docs/admin")).andExpect(status().isOk())
+			.andExpect(jsonPath("$.paths['/api/v1/account/profile']").doesNotExist());
 	}
 }

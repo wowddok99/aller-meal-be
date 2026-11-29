@@ -1,6 +1,7 @@
 package com.allermeal.application.account;
 
 import com.allermeal.application.auth.AccountSuspendedException;
+import com.allermeal.application.auth.DisplayNameNormalizer;
 import com.allermeal.application.auth.EmailNotVerifiedException;
 import com.allermeal.application.auth.UnauthorizedAccessException;
 import com.allermeal.application.port.out.AccountProfileRepository;
@@ -35,6 +36,22 @@ public class AccountProfileService {
 			throw new UnauthorizedAccessException();
 		}
 		if (data.emailVerificationStatus() != EmailVerificationStatus.VERIFIED) throw new EmailNotVerifiedException();
-		return new AccountProfileResult(data.displayName(), decryptor.decrypt(new EncryptedEmail(data.encryptedEmail())), data.status(), data.role());
+		return new AccountProfileResult(data.displayName(), decryptor.decrypt(new EncryptedEmail(data.encryptedEmail())),
+			data.status(), data.role(), data.usageType());
+	}
+
+	@Transactional
+	public AccountProfileResult updateDisplayName(UserId userId, long sessionVersion, String input) {
+		String displayName = DisplayNameNormalizer.normalize(input);
+		AccountProfileDataResult data = repository.findForUpdate(userId).orElseThrow(UnauthorizedAccessException::new);
+		if (data.status() == UserStatus.SUSPENDED) throw new AccountSuspendedException();
+		if (data.personalDataDeleted() || data.sessionVersion() != sessionVersion) throw new UnauthorizedAccessException();
+		if (data.status() == UserStatus.WITHDRAWAL_PENDING && data.withdrawalDueAt() != null
+			&& clock.instant().isBefore(data.withdrawalDueAt())) throw new AccountProfileWithdrawalPendingException();
+		if (data.status() != UserStatus.ACTIVE) throw new UnauthorizedAccessException();
+		if (data.emailVerificationStatus() != EmailVerificationStatus.VERIFIED) throw new EmailNotVerifiedException();
+		String email = decryptor.decrypt(new EncryptedEmail(data.encryptedEmail()));
+		if (repository.updateDisplayName(userId, displayName) != 1) throw new UnauthorizedAccessException();
+		return new AccountProfileResult(displayName, email, data.status(), data.role(), data.usageType());
 	}
 }

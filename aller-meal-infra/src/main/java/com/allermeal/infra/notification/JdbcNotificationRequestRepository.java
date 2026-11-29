@@ -52,12 +52,24 @@ public class JdbcNotificationRequestRepository implements NotificationRequestRep
 				       target.reason, target.risk_level, target.risk_version, target.meal_count
 				FROM notification_targets target
 				JOIN users account ON account.user_id = target.user_id
+				JOIN child_profiles profile ON profile.child_id = target.child_id AND profile.user_id = target.user_id
+				JOIN notification_preferences preference ON preference.child_id = target.child_id
 				WHERE NOT EXISTS (
 				    SELECT 1
 				    FROM notification_requests request
 				    WHERE request.notification_target_id = target.notification_target_id
 				)
 				  AND account.status = 'ACTIVE'
+				  AND account.email_verification_status = 'VERIFIED'
+				  AND preference.email_enabled = TRUE
+				  AND preference.timezone = 'Asia/Seoul'
+				  AND preference.notification_time = target.notification_time
+				  AND profile.school_id = target.school_id
+				  AND profile.context_version = target.context_version
+				  AND profile.allergen_status <> 'UNSET'
+				  AND (profile.profile_kind = 'CHILD'
+				       OR (profile.profile_kind = 'SELF'
+				           AND account.usage_type = 'STUDENT'))
 				ORDER BY target.created_at, target.notification_target_id
 				LIMIT :limit
 				""")
@@ -69,6 +81,7 @@ public class JdbcNotificationRequestRepository implements NotificationRequestRep
 	@Override
 	@Transactional
 	public NotificationRequestSaveResult saveCorrectionAware(NotificationRequest request) {
+		if (!isCurrentTarget(request)) return NotificationRequestSaveResult.duplicate();
 		Optional<NotificationRequest> latest = findLatestByCorrectionKey(request.correctionKey());
 		if (latest.map(existing -> existing.dedupKey().equals(request.dedupKey())).orElse(false)) {
 			return NotificationRequestSaveResult.duplicate();
@@ -103,6 +116,48 @@ public class JdbcNotificationRequestRepository implements NotificationRequestRep
 		}
 		return insert(toSave, 0);
 	}
+
+	private boolean isCurrentTarget(NotificationRequest request) {
+		OwnerState owner = jdbcClient.sql("""
+			SELECT status, email_verification_status, usage_type FROM users
+			WHERE user_id = :userId FOR UPDATE
+			""").param("userId", request.ownerId().value())
+			.query((rs, row) -> new OwnerState(rs.getString("status"), rs.getString("email_verification_status"),
+				rs.getString("usage_type"))).optional().orElse(null);
+		if (owner == null || !"ACTIVE".equals(owner.status()) || !"VERIFIED".equals(owner.emailVerificationStatus()))
+			return false;
+		ProfileState profile = jdbcClient.sql("""
+			SELECT school_id, context_version, profile_kind, allergen_status FROM child_profiles
+			WHERE child_id = :childId AND user_id = :userId FOR UPDATE
+			""").param("childId", request.childProfileId().value()).param("userId", request.ownerId().value())
+			.query((rs, row) -> new ProfileState(rs.getObject("school_id", UUID.class),
+				rs.getLong("context_version"), rs.getString("profile_kind"), rs.getString("allergen_status")))
+			.optional().orElse(null);
+		if (profile == null || "UNSET".equals(profile.allergenStatus())
+			|| ("SELF".equals(profile.kind()) && !"STUDENT".equals(owner.usageType()))) return false;
+		TargetState target = jdbcClient.sql("""
+			SELECT school_id, context_version, notification_time FROM notification_targets
+			WHERE notification_target_id = :targetId AND child_id = :childId
+			  AND user_id = :userId AND notification_date = :notificationDate FOR UPDATE
+			""").param("targetId", request.notificationTargetId())
+			.param("childId", request.childProfileId().value()).param("userId", request.ownerId().value())
+			.param("notificationDate", request.notificationDate())
+			.query((rs, row) -> new TargetState(rs.getObject("school_id", UUID.class),
+				rs.getLong("context_version"), rs.getObject("notification_time", java.time.LocalTime.class)))
+			.optional().orElse(null);
+		if (target == null || !target.schoolId().equals(profile.schoolId())
+			|| target.contextVersion() != profile.contextVersion()) return false;
+		return jdbcClient.sql("""
+			SELECT email_enabled AND timezone = 'Asia/Seoul' AND notification_time = :notificationTime
+			FROM notification_preferences WHERE child_id = :childId
+			""").param("notificationTime", target.notificationTime())
+			.param("childId", request.childProfileId().value())
+			.query(Boolean.class).optional().orElse(false);
+	}
+
+	private record OwnerState(String status, String emailVerificationStatus, String usageType) { }
+	private record ProfileState(UUID schoolId, long contextVersion, String kind, String allergenStatus) { }
+	private record TargetState(UUID schoolId, long contextVersion, java.time.LocalTime notificationTime) { }
 
 	@Override
 	public Optional<NotificationRequest> findById(NotificationId notificationId) {
@@ -199,6 +254,18 @@ public class JdbcNotificationRequestRepository implements NotificationRequestRep
 	}
 
 	@Override
+	public int cancelPendingForStudentProfile(UserId ownerId, ChildProfileId studentProfileId, Instant canceledAt) {
+		return jdbcClient.sql("""
+			UPDATE notification_requests
+			SET status = 'CANCELED', next_attempt_at = NULL, sent_at = NULL,
+			    failure_code = 'STUDENT_CONTEXT_CHANGED', failure_message = NULL, updated_at = :canceledAt
+			WHERE user_id = :userId AND child_id = :childId
+			  AND status IN ('PENDING', 'RETRY_PENDING')
+			""").param("userId", ownerId.value()).param("childId", studentProfileId.value())
+			.param("canceledAt", Timestamp.from(canceledAt)).update();
+	}
+
+	@Override
 	public NotificationRequest save(NotificationStatus expectedStatus, NotificationRequest request) {
 		int rows = jdbcClient.sql("""
 				UPDATE notification_requests
@@ -234,26 +301,40 @@ public class JdbcNotificationRequestRepository implements NotificationRequestRep
 		int page,
 		int pageSize
 	) {
+		return findHistory(ownerId, childProfileId, page, pageSize, "CHILD");
+	}
+
+	@Override
+	public NotificationHistoryResult findHistoryByStudent(UserId ownerId, ChildProfileId studentProfileId,
+		int page, int pageSize) {
+		return findHistory(ownerId, studentProfileId, page, pageSize, "SELF");
+	}
+
+	private NotificationHistoryResult findHistory(UserId ownerId, ChildProfileId profileId,
+		int page, int pageSize, String kind) {
 		int offset = offset(page, pageSize);
 		long totalCount = jdbcClient.sql("""
 				SELECT count(*)
-				FROM notification_requests
-				WHERE user_id = :ownerId AND child_id = :childId
+				FROM notification_requests request
+				JOIN child_profiles profile ON profile.child_id = request.child_id
+				WHERE request.user_id = :ownerId AND request.child_id = :childId AND profile.profile_kind = :kind
 				""")
 			.param("ownerId", ownerId.value())
-			.param("childId", childProfileId.value())
+			.param("childId", profileId.value()).param("kind", kind)
 			.query(Long.class)
 			.single();
 		List<NotificationHistoryItemResult> notifications = jdbcClient.sql("""
-				SELECT notification_id, notification_date, channel, reason, status, attempt_count,
-				       sent_at, failure_code, created_at, updated_at
-				FROM notification_requests
-				WHERE user_id = :ownerId AND child_id = :childId
-				ORDER BY notification_date DESC, created_at DESC, notification_id DESC
+				SELECT request.notification_id, request.notification_date, request.channel, request.reason,
+				       request.status, request.attempt_count, request.sent_at, request.failure_code,
+				       request.created_at, request.updated_at
+				FROM notification_requests request
+				JOIN child_profiles profile ON profile.child_id = request.child_id
+				WHERE request.user_id = :ownerId AND request.child_id = :childId AND profile.profile_kind = :kind
+				ORDER BY request.notification_date DESC, request.created_at DESC, request.notification_id DESC
 				LIMIT :limit OFFSET :offset
 				""")
 			.param("ownerId", ownerId.value())
-			.param("childId", childProfileId.value())
+			.param("childId", profileId.value()).param("kind", kind)
 			.param("limit", pageSize)
 			.param("offset", offset)
 			.query(this::mapHistoryItem)
