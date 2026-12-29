@@ -54,6 +54,30 @@ final class SmtpNotificationMailSenderTest {
 	}
 
 	@Test
+	void onlyMatchedMenusAppearInBothBodiesAndHeadersAlign() throws Exception {
+		var sender = new SmtpNotificationMailSender(mail, "sender@example.test", "https://parents.example.test");
+		sender.send(command(NotificationReason.RISK_DETECTED, List.of(
+			new NotificationMealItemCommand(MealType.BREAKFAST, "자장밥", List.of("대두")),
+			new NotificationMealItemCommand(MealType.BREAKFAST, "참나물겉절이", List.of()))));
+		mail.sent.saveChanges();
+		var parts = bodies(mail.sent);
+		for (String body : List.of(parts.get("text/plain"), parts.get("text/html"))) {
+			assertTrue(body.contains("자장밥"));
+			assertTrue(body.contains("대두"));
+			assertFalse(body.contains("참나물겉절이"));
+		}
+		assertTrue(parts.get("text/html").contains("<th scope=\"col\" style=\"padding:8px;\">식사</th>"));
+		assertTrue(parts.get("text/html").contains("전체 급식 확인하기"));
+		sender.send(command(NotificationReason.NO_RISK, List.of(
+			new NotificationMealItemCommand(MealType.LUNCH, "참나물겉절이", List.of()))));
+		mail.sent.saveChanges();
+		parts = bodies(mail.sent);
+		assertFalse(parts.get("text/html").contains("<th"));
+		assertFalse(parts.get("text/plain").contains("참나물겉절이"));
+		assertTrue(parts.get("text/plain").contains("안전을 보장"));
+	}
+
+	@Test
 	void studentMailUsesOwnAddressSchoolDateReasonsAndStudentDailyLinkWithoutChildWording() throws Exception {
 		String studentLink = "https://parents.example.test/student/meals?mode=daily&date=2026-11-13";
 		Set<String> subjects = new HashSet<>();
