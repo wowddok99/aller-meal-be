@@ -57,7 +57,8 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 	private String plain(NotificationMailCommand command, ReasonText reason, String link) {
 		String profileLine = command.selfProfile() ? "" : "자녀: " + command.childName() + "\n";
 		String footer = command.selfProfile() ? STUDENT_FOOTER : FOOTER;
-		String details = command.items().isEmpty() ? "" : "\n확인된 메뉴 요약\n" + command.items().stream()
+		List<NotificationMealItemCommand> matchedItems = matchedItems(command.items());
+		String details = matchedItems.isEmpty() ? "" : "\n일치 성분이 확인된 메뉴\n" + matchedItems.stream()
 			.map(item -> mealName(item.mealType()) + " · " + item.menuName() + ": " + matchedText(item))
 			.collect(Collectors.joining("\n")) + "\n";
 		return """
@@ -89,7 +90,7 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 			<p style="font-size:14px;line-height:1.7;color:#52525b;">%s</p>
 			%s
 			<p style="font-size:13px;line-height:1.7;color:#52525b;">알림 생성 당시 확인 결과입니다. 최신 급식 정보와 자세한 내용은 아래에서 확인해 주세요.</p>
-			<p style="margin:20px 0 32px;"><a href="%s" style="display:inline-block;padding:12px 18px;border-radius:6px;background:#00b86b;color:#fff;text-decoration:none;font-size:14px;font-weight:bold;">급식 상세 확인하기</a></p>
+			<p style="margin:20px 0 32px;"><a href="%s" style="display:inline-block;padding:12px 18px;border-radius:6px;background:#00b86b;color:#fff;text-decoration:none;font-size:14px;font-weight:bold;">전체 급식 확인하기</a></p>
 			<div style="border-top:1px solid #e4e4e7;padding-top:20px;font-size:12px;line-height:1.6;color:#71717a;">%s</div>
 			</td></tr></table></body></html>
 			""".formatted(escapeHtml(reason.title()), profileLine, escapeHtml(command.schoolName()),
@@ -98,15 +99,20 @@ public final class SmtpNotificationMailSender implements NotificationMailSender 
 	}
 
 	private String detailsHtml(List<NotificationMealItemCommand> items) {
-		if (items.isEmpty()) return "";
-		String rows = items.stream().map(item -> "<tr><td style=\"padding:8px;border-bottom:1px solid #e4e4e7;\">"
+		List<NotificationMealItemCommand> matchedItems = matchedItems(items);
+		if (matchedItems.isEmpty()) return "";
+		String rows = matchedItems.stream().map(item -> "<tr><td style=\"padding:8px;border-bottom:1px solid #e4e4e7;\">"
 			+ mealName(item.mealType()) + "</td><td style=\"padding:8px;border-bottom:1px solid #e4e4e7;\">"
 			+ escapeHtml(item.menuName()) + "</td><td style=\"padding:8px;border-bottom:1px solid #e4e4e7;\">"
 			+ escapeHtml(matchedText(item)) + "</td></tr>").collect(Collectors.joining());
-		return "<h2 style=\"font-size:16px;\">확인된 메뉴 요약</h2>"
+		return "<h2 style=\"font-size:16px;\">일치 성분이 확인된 메뉴</h2>"
 			+ "<table style=\"width:100%;border-collapse:collapse;font-size:13px;text-align:left;\">"
-			+ "<thead><tr><th scope=\"col\">식사</th><th scope=\"col\">메뉴</th><th scope=\"col\">등록 알레르기 매칭 성분</th></tr></thead>"
+			+ "<thead><tr><th scope=\"col\" style=\"padding:8px;\">식사</th><th scope=\"col\" style=\"padding:8px;\">메뉴</th><th scope=\"col\" style=\"padding:8px;\">일치 성분</th></tr></thead>"
 			+ "<tbody>" + rows + "</tbody></table>";
+	}
+
+	private List<NotificationMealItemCommand> matchedItems(List<NotificationMealItemCommand> items) {
+		return items.stream().filter(item -> !item.matchedAllergens().isEmpty()).toList();
 	}
 
 	private String matchedText(NotificationMealItemCommand item) {
